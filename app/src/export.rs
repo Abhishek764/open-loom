@@ -64,6 +64,29 @@ pub fn output_size(p: &Project, o: &Options) -> (u32, u32) {
     (w.max(2) & !1, h.max(2) & !1)
 }
 
+/// The project's audible tracks, ready to mix; `None` when it has no sound.
+fn audio_mix(p: &Project) -> Result<Option<openloom_media::AudioMix>, String> {
+    let inputs: Vec<openloom_media::AudioInput> = p
+        .audio
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !a.muted)
+        .filter_map(|(i, a)| {
+            Some(openloom_media::AudioInput {
+                path: p.audio_path(i)?,
+                start_ms: a.start_ms,
+                gain: a.gain,
+            })
+        })
+        .collect();
+    if inputs.is_empty() {
+        return Ok(None);
+    }
+    openloom_media::AudioMix::load(&inputs)
+        .map(Some)
+        .map_err(|e| format!("Could not read the sound: {e}"))
+}
+
 pub fn start(project: Project, o: Options) -> Job {
     let status = Arc::new(Mutex::new(Status::default()));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -99,9 +122,15 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
                 Quality::Medium => bitrate,
                 Quality::Low => bitrate / 2,
             };
+            let mut mix = audio_mix(p)?;
             let mut opts = openloom_media::WriterOptions::new(w, h, fps);
             opts.bitrate = Some(bitrate);
+            opts.audio = mix.is_some();
             let mut writer = openloom_media::VideoWriter::create(&o.path, opts).map_err(|e| e.to_string())?;
+            let mut sound = Vec::new();
+            // Sample frames sent so far; whole-number steps keep sound and picture from drifting.
+            let rate = openloom_media::MIX_RATE as u64;
+            let frames_until = |i: usize| (i as u64 * rate) / fps as u64;
             for i in 0..total {
                 if cancel.load(Ordering::Relaxed) {
                     drop(writer);
@@ -112,6 +141,15 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
                 writer
                     .push_rgba(pix.data(), i as f64 * 1000.0 / fps as f64)
                     .map_err(|e| format!("Encoder stopped: {e}"))?;
+                if let Some(mix) = mix.as_mut() {
+                    let n = (frames_until(i + 1) - frames_until(i)) as usize;
+                    sound.resize(n * 2, 0.0);
+                    let from = p.trim_start + frames_until(i) as f64 * 1000.0 / rate as f64;
+                    mix.render(from, &mut sound);
+                    writer
+                        .push_audio(&sound)
+                        .map_err(|e| format!("Sound encoder stopped: {e}"))?;
+                }
                 if let Ok(mut s) = st.lock() {
                     s.done = i + 1;
                 }

@@ -61,3 +61,43 @@ fn video_project_saves_and_loads_without_a_frame_store() {
     assert_eq!(q.crop, p.crop);
     assert_eq!(q.clip_path(1), Some(dir.path().join("screen-001.mp4")));
 }
+
+#[test]
+fn audio_tracks_save_and_load_with_their_mix_settings() {
+    use openloom_core::project::{AudioClip, AudioKind};
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = project();
+    p.audio = vec![
+        AudioClip {
+            file: "mic.wav".into(),
+            kind: AudioKind::Microphone,
+            start_ms: 40.0,
+            end_ms: 2450.0,
+            gain: 1.0,
+            muted: false,
+        },
+        AudioClip {
+            file: "system.wav".into(),
+            kind: AudioKind::System,
+            start_ms: 700.0,
+            end_ms: 2500.0,
+            gain: 0.6,
+            muted: true,
+        },
+    ];
+    p.save(dir.path()).unwrap();
+    let q = Project::load(dir.path()).unwrap();
+    assert_eq!(q.audio, p.audio);
+    assert_eq!(q.audio_path(1), Some(dir.path().join("system.wav")));
+}
+
+#[test]
+fn older_projects_without_audio_load_with_none() {
+    let dir = tempfile::tempdir().unwrap();
+    project().save(dir.path()).unwrap();
+    let path = dir.path().join("project.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("audio");
+    std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(Project::load(dir.path()).unwrap().audio.is_empty());
+}

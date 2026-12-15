@@ -7,7 +7,7 @@ mod render;
 mod sample;
 mod theme;
 
-use capture::{Recorder, Target, WinInfo};
+use capture::{RecordSettings, Recorder, Target, WinInfo};
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 use openloom_core::project;
 use std::path::PathBuf;
@@ -45,6 +45,11 @@ struct App {
     countdown_s: u32,
     /// Highest frame rate to record.
     fps: u32,
+    /// Microphones found on this PC.
+    mics: Vec<String>,
+    /// Chosen microphone; `None` records none.
+    mic: Option<String>,
+    system_audio: bool,
     windows: Option<Vec<WinInfo>>,
     area: Option<AreaPick>,
     recorder: Option<Recorder>,
@@ -72,6 +77,9 @@ impl App {
             mode: Mode::FullScreen,
             countdown_s: 3,
             fps: 60,
+            mics: Vec::new(),
+            mic: None,
+            system_audio: true,
             windows: None,
             area: None,
             recorder: None,
@@ -84,6 +92,11 @@ impl App {
             frames: 0,
             pending_bar: false,
         };
+        app.mics = openloom_capture::audio::microphones()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        app.mic = app.mics.first().cloned();
         if let Some(folder) = open {
             match project::Project::load(&folder) {
                 Ok(p) => app.open_editor(p),
@@ -309,9 +322,27 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 source_chip(ui, "Camera", "None");
-                                source_chip(ui, "Microphone", "None");
-                                ui.add_enabled(false, egui::Checkbox::new(&mut false, "System Audio"))
-                                    .on_disabled_hover_text("Sound recording is not in this version yet.");
+                                ui.label(RichText::new("Microphone").color(MUTED));
+                                egui::ComboBox::from_id_salt("mic")
+                                    .width(180.0)
+                                    .selected_text(self.mic.clone().unwrap_or_else(|| "Off".into()))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut self.mic, None, "Off");
+                                        for m in self.mics.clone() {
+                                            ui.selectable_value(&mut self.mic, Some(m.clone()), m);
+                                        }
+                                    });
+                                ui.checkbox(&mut self.system_audio, "System sound");
+                                ui.separator();
+                                ui.label(RichText::new("FPS").color(MUTED));
+                                egui::ComboBox::from_id_salt("fps")
+                                    .width(56.0)
+                                    .selected_text(self.fps.to_string())
+                                    .show_ui(ui, |ui| {
+                                        for f in [30u32, 60, 120] {
+                                            ui.selectable_value(&mut self.fps, f, f.to_string());
+                                        }
+                                    });
                                 ui.separator();
                                 ui.label(RichText::new("Countdown").color(MUTED));
                                 egui::ComboBox::from_id_salt("countdown")
@@ -586,8 +617,16 @@ impl App {
         }
         if let Screen::Countdown { target, .. } = self.screen {
             if counting.map(|d| d.is_zero()).unwrap_or(false) {
-                match Recorder::start(target, self.fps, recording_name()) {
+                let settings = RecordSettings {
+                    fps: self.fps,
+                    microphone: self.mic.clone().map(Some),
+                    system_audio: self.system_audio,
+                };
+                match Recorder::start(target, &settings, recording_name()) {
                     Ok(r) => {
+                        for w in &r.warnings {
+                            self.toast(w.clone());
+                        }
                         self.recorder = Some(r);
                         self.screen = Screen::Recording;
                     }
@@ -784,7 +823,12 @@ fn recording_name() -> String {
 
 fn selftest_record(keep: bool) -> bool {
     let name = format!("selftest-{}", std::process::id());
-    let rec = match Recorder::start(Target::Screen, 60, name) {
+    let settings = RecordSettings {
+        fps: 60,
+        microphone: None,
+        system_audio: true,
+    };
+    let rec = match Recorder::start(Target::Screen, &settings, name) {
         Ok(r) => r,
         Err(e) => {
             println!("FAIL start: {e}");
@@ -831,6 +875,9 @@ fn selftest_record(keep: bool) -> bool {
         }
     }
     println!("captured {captured} new frames; mouse samples {}", p.mouse.len());
+    for a in &p.audio {
+        println!("audio {:?} {}: {:.0}..{:.0} ms", a.kind, a.file, a.start_ms, a.end_ms);
+    }
     if keep {
         if let Err(e) = p.save(&folder) {
             println!("FAIL save: {e}");

@@ -48,6 +48,24 @@ pub struct VideoClip {
     pub end_ms: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioKind {
+    Microphone,
+    System,
+}
+
+/// One recorded sound file and where it sits on the recording clock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AudioClip {
+    /// File name inside the project folder.
+    pub file: String,
+    pub kind: AudioKind,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub gain: f32,
+    pub muted: bool,
+}
+
 /// Part of the video that was asked for, as shares of the video size.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crop {
@@ -179,6 +197,9 @@ pub struct Project {
     /// Area of the screen video to show; None shows all of it.
     #[serde(default)]
     pub crop: Option<Crop>,
+    /// Microphone and system sound tracks.
+    #[serde(default)]
+    pub audio: Vec<AudioClip>,
     /// JPEG bytes, one per distinct picture.
     #[serde(skip)]
     pub images: Vec<Vec<u8>>,
@@ -202,6 +223,7 @@ impl Project {
             settings: Settings::default(),
             screen: Vec::new(),
             crop: None,
+            audio: Vec::new(),
             images: Vec::new(),
             folder: None,
         }
@@ -224,6 +246,11 @@ impl Project {
         let i = self.screen.partition_point(|c| c.start_ms <= t) - 1;
         let c = &self.screen[i];
         Some((i, t.min(c.end_ms) - c.start_ms))
+    }
+
+    /// Full path of audio track `i`, once the project has a folder.
+    pub fn audio_path(&self, i: usize) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(&self.audio.get(i)?.file))
     }
 
     /// Full path of screen clip `i`, once the project has a folder.
