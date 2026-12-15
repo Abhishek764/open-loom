@@ -8,7 +8,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use crate::{path_error, MediaError, Result, VideoFrame};
 
 const MF_VERSION: u32 = 0x0002_0070;
-const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+pub(crate) const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Seek instead of decoding forward when the wanted time is further ahead than this.
 const FORWARD_DECODE_LIMIT_MS: f64 = 1000.0;
 
@@ -40,7 +40,7 @@ fn visible_area(reader: &IMFSourceReader) -> Result<(u32, u32, u32, u32, u32)> {
     }
 }
 
-fn startup() {
+pub(crate) fn startup() {
     // Each thread needs COM; a thread that already chose another mode keeps it, which is fine.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -145,46 +145,11 @@ impl VideoReader {
     }
 
     fn convert(&self, sample: &IMFSample, ts: i64) -> Result<VideoFrame> {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let (left, top) = (self.left as isize, self.top as isize);
-        let mut rgba = vec![0u8; w * h * 4];
-        unsafe {
-            let duration = sample.GetSampleDuration().unwrap_or(0);
-            let buf = sample.ConvertToContiguousBuffer()?;
-            let mut copy_rows = |base: *const u8, pitch: isize| {
-                for y in 0..h {
-                    let start = (top + y as isize) * pitch + left * 4;
-                    let src = std::slice::from_raw_parts(base.offset(start), w * 4);
-                    let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
-                    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                        *d = [s[2], s[1], s[0], 255];
-                    }
-                }
-            };
-            if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer>(&buf) {
-                let mut scan0: *mut u8 = std::ptr::null_mut();
-                let mut pitch = 0i32;
-                b2.Lock2D(&mut scan0, &mut pitch)?;
-                copy_rows(scan0, pitch as isize);
-                b2.Unlock2D()?;
-            } else {
-                let mut ptr: *mut u8 = std::ptr::null_mut();
-                let mut len = 0u32;
-                buf.Lock(&mut ptr, None, Some(&mut len))?;
-                let pitch = self.coded_width as usize * 4;
-                if (len as usize) >= (self.top as usize + h) * pitch {
-                    copy_rows(ptr, pitch as isize);
-                }
-                buf.Unlock()?;
-            }
-            Ok(VideoFrame {
-                t_ms: ts as f64 / 10_000.0,
-                duration_ms: duration as f64 / 10_000.0,
-                width: self.width,
-                height: self.height,
-                rgba,
-            })
-        }
+        copy_frame(
+            sample,
+            ts,
+            (self.left, self.top, self.width, self.height, self.coded_width),
+        )
     }
 
     /// The frame on screen at `t_ms`. Past the last frame, the last frame stays up.
@@ -207,5 +172,51 @@ impl VideoReader {
             }
         }
         Ok(self.current.as_ref())
+    }
+}
+
+/// Copy an RGB32 sample into an RGBA frame. `area`: left, top, width, height of the visible
+/// picture and the full width of the buffer.
+pub(crate) fn copy_frame(sample: &IMFSample, ts: i64, area: (u32, u32, u32, u32, u32)) -> Result<VideoFrame> {
+    let (left, top, width, height, coded_width) = area;
+    let (w, h) = (width as usize, height as usize);
+    let (left, top) = (left as isize, top as isize);
+    let mut rgba = vec![0u8; w * h * 4];
+    unsafe {
+        let duration = sample.GetSampleDuration().unwrap_or(0);
+        let buf = sample.ConvertToContiguousBuffer()?;
+        let mut copy_rows = |base: *const u8, pitch: isize| {
+            for y in 0..h {
+                let start = (top + y as isize) * pitch + left * 4;
+                let src = std::slice::from_raw_parts(base.offset(start), w * 4);
+                let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                    *d = [s[2], s[1], s[0], 255];
+                }
+            }
+        };
+        if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer>(&buf) {
+            let mut scan0: *mut u8 = std::ptr::null_mut();
+            let mut pitch = 0i32;
+            b2.Lock2D(&mut scan0, &mut pitch)?;
+            copy_rows(scan0, pitch as isize);
+            b2.Unlock2D()?;
+        } else {
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            let mut len = 0u32;
+            buf.Lock(&mut ptr, None, Some(&mut len))?;
+            let pitch = coded_width as usize * 4;
+            if (len as usize) >= (top as usize + h) * pitch {
+                copy_rows(ptr, pitch as isize);
+            }
+            buf.Unlock()?;
+        }
+        Ok(VideoFrame {
+            t_ms: ts as f64 / 10_000.0,
+            duration_ms: duration as f64 / 10_000.0,
+            width,
+            height,
+            rgba,
+        })
     }
 }

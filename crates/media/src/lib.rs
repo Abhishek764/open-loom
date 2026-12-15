@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+pub mod camera;
 mod mix;
 mod reader;
 mod writer;

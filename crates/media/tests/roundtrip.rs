@@ -136,3 +136,28 @@ fn sizes_that_are_not_a_multiple_of_16_decode_at_their_real_size() {
         pixel(f, w / 2, h - 30)
     );
 }
+
+#[test]
+#[ignore = "needs a camera"]
+fn the_first_camera_delivers_frames() {
+    let cams = openloom_media::camera::cameras();
+    let cam = cams.first().expect("no camera connected");
+    let mut c = openloom_media::camera::CameraReader::open(&cam.id, 720, 30).unwrap();
+    let (w, h) = c.size();
+    let f = c.read().unwrap();
+    assert_eq!((f.width, f.height), (w, h));
+    let t0 = std::time::Instant::now();
+    let mut n = 0;
+    while t0.elapsed().as_secs_f64() < 1.0 {
+        c.read().unwrap();
+        n += 1;
+    }
+    eprintln!(
+        "{} {}x{} @ {:.0} fps nominal, {n} frames in 1 s",
+        cam.name,
+        w,
+        h,
+        c.fps()
+    );
+    assert!(n >= 10, "{n} frames in a second");
+}
