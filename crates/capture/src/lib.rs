@@ -26,6 +26,8 @@ use windows_capture::window::Window;
 /// What to record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// The main display.
+    Primary,
     /// Monitor by index in [`monitors`] order (0 = first).
     Monitor(usize),
     /// Top-level window by its HWND.
@@ -319,6 +321,19 @@ impl GraphicsCaptureApiHandler for Handler {
     }
 }
 
+/// Read-only view of a recording's clock, for stamping mouse, keyboard and audio events.
+#[derive(Clone)]
+pub struct ClockHandle(Arc<Shared>);
+
+impl ClockHandle {
+    pub fn now_ms(&self) -> f64 {
+        self.0.now_ms()
+    }
+    pub fn is_paused(&self) -> bool {
+        self.0.is_paused()
+    }
+}
+
 /// A recording in progress. Dropping it without [`ScreenRecording::stop`] abandons the files.
 pub struct ScreenRecording {
     control: Option<CaptureControl<Handler, CaptureError>>,
@@ -368,6 +383,11 @@ impl ScreenRecording {
             }};
         }
         let (control, width, height) = match opts.source {
+            Source::Primary => {
+                let m = Monitor::primary().map_err(|_| CaptureError::NoSuchMonitor(0))?;
+                let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
+                go!(m, w, h)
+            }
             Source::Monitor(i) => {
                 let m = Monitor::from_index(i + 1).map_err(|_| CaptureError::NoSuchMonitor(i))?;
                 let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
@@ -416,6 +436,11 @@ impl ScreenRecording {
     /// Clock shared with other tracks (mouse, audio) so every sample lines up.
     pub fn now_ms(&self) -> f64 {
         self.shared.now_ms()
+    }
+
+    /// A handle other threads can read the recording clock from.
+    pub fn clock(&self) -> ClockHandle {
+        ClockHandle(self.shared.clone())
     }
 
     pub fn pause(&self) -> Result<(), CaptureError> {

@@ -43,6 +43,8 @@ struct App {
     screen: Screen,
     mode: Mode,
     countdown_s: u32,
+    /// Highest frame rate to record.
+    fps: u32,
     windows: Option<Vec<WinInfo>>,
     area: Option<AreaPick>,
     recorder: Option<Recorder>,
@@ -57,12 +59,19 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, shot: Option<PathBuf>, open_sample: bool, seek_ms: Option<f64>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        shot: Option<PathBuf>,
+        open_sample: bool,
+        open: Option<PathBuf>,
+        seek_ms: Option<f64>,
+    ) -> Self {
         theme::apply(&cc.egui_ctx);
         let mut app = App {
             screen: Screen::Home,
             mode: Mode::FullScreen,
             countdown_s: 3,
+            fps: 60,
             windows: None,
             area: None,
             recorder: None,
@@ -75,6 +84,12 @@ impl App {
             frames: 0,
             pending_bar: false,
         };
+        if let Some(folder) = open {
+            match project::Project::load(&folder) {
+                Ok(p) => app.open_editor(p),
+                Err(e) => app.toast(format!("Could not open: {e}")),
+            }
+        }
         if open_sample {
             app.open_editor(sample::sample_project());
             if let (Some(ms), Some(ed)) = (seek_ms, app.editor.as_mut()) {
@@ -175,23 +190,28 @@ impl App {
 
     fn stop_recording(&mut self, ctx: &egui::Context) {
         if let Some(rec) = self.recorder.take() {
-            let secs = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let name = format!("Recording {secs}");
-            let mut p = rec.finish(name.clone());
-            let folder = project::projects_root().join(&name);
-            if p.save(&folder).is_ok() {
-                p.folder = Some(folder);
-            }
-            self.recent = project::list_projects();
             self.restore_geom(ctx);
-            if p.frames.is_empty() {
-                self.screen = Screen::Home;
-                self.toast("Nothing was recorded.");
-            } else {
-                self.open_editor(p);
+            match rec.finish() {
+                Ok(p) if !p.screen.is_empty() => {
+                    if let Some(folder) = p.folder.clone() {
+                        if let Err(e) = p.save(&folder) {
+                            self.toast(format!("Could not save the project: {e}"));
+                        }
+                    }
+                    self.recent = project::list_projects();
+                    self.open_editor(p);
+                }
+                Ok(p) => {
+                    if let Some(folder) = p.folder {
+                        let _ = std::fs::remove_dir_all(folder);
+                    }
+                    self.screen = Screen::Home;
+                    self.toast("Nothing was recorded.");
+                }
+                Err(e) => {
+                    self.screen = Screen::Home;
+                    self.toast(format!("Recording failed: {e}"));
+                }
             }
         }
     }
@@ -566,23 +586,22 @@ impl App {
         }
         if let Screen::Countdown { target, .. } = self.screen {
             if counting.map(|d| d.is_zero()).unwrap_or(false) {
-                match Recorder::start(target) {
-                    Some(r) => {
+                match Recorder::start(target, self.fps, recording_name()) {
+                    Ok(r) => {
                         self.recorder = Some(r);
                         self.screen = Screen::Recording;
                     }
-                    None => {
+                    Err(e) => {
                         self.restore_geom(ctx);
                         self.screen = Screen::Home;
-                        self.toast("That window or area can't be recorded.");
+                        self.toast(e);
                     }
                 }
             }
         }
         if restart {
             if let Some(rec) = self.recorder.take() {
-                let target_restart = rec.finish(String::new());
-                drop(target_restart);
+                rec.discard();
             }
             self.restore_geom(ctx);
             self.screen = Screen::Home;
@@ -738,6 +757,92 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
     }
 }
 
+/// "Recording 2026-12-15 10.42.07" in UTC.
+fn recording_name() -> String {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "Recording {y}-{m:02}-{d:02} {:02}.{:02}.{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+fn selftest_record(keep: bool) -> bool {
+    let name = format!("selftest-{}", std::process::id());
+    let rec = match Recorder::start(Target::Screen, 60, name) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("FAIL start: {e}");
+            return false;
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    let captured = rec.frames();
+    let p = match rec.finish() {
+        Ok(p) => p,
+        Err(e) => {
+            println!("FAIL finish: {e}");
+            return false;
+        }
+    };
+    let folder = p.folder.clone().unwrap_or_default();
+    let mut ok = !p.screen.is_empty();
+    for i in 0..p.screen.len() {
+        let path = p.clip_path(i).unwrap_or_default();
+        match openloom_media::VideoReader::open(&path) {
+            Ok(mut r) => {
+                let mut n = 0u32;
+                while let Ok(Some(_)) = r.next_frame() {
+                    n += 1;
+                }
+                let c = &p.screen[i];
+                let expected = (c.end_ms - c.start_ms) / 1000.0 * 60.0;
+                let fps = n as f64 / ((c.end_ms - c.start_ms) / 1000.0);
+                let good = (n as f64 - expected).abs() <= 6.0 && r.size() == (p.width, p.height);
+                ok &= good;
+                println!(
+                    "{} {}: {}x{} {n} frames in {:.0} ms = {fps:.1} fps",
+                    if good { "ok  " } else { "FAIL" },
+                    c.file,
+                    r.size().0,
+                    r.size().1,
+                    c.end_ms - c.start_ms
+                );
+            }
+            Err(e) => {
+                ok = false;
+                println!("FAIL open {}: {e}", path.display());
+            }
+        }
+    }
+    println!("captured {captured} new frames; mouse samples {}", p.mouse.len());
+    if keep {
+        if let Err(e) = p.save(&folder) {
+            println!("FAIL save: {e}");
+            return false;
+        }
+        println!("kept {}", folder.display());
+    } else {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    ok
+}
+
 fn main() -> eframe::Result<()> {
     // Real pixels for capture and cursor positions on scaled displays.
     #[cfg(windows)]
@@ -753,6 +858,11 @@ fn main() -> eframe::Result<()> {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from);
     let open_sample = args.iter().any(|a| a == "--open-sample");
+    let open = args
+        .iter()
+        .position(|a| a == "--open")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     let seek_ms = args
         .iter()
         .position(|a| a == "--seek")
@@ -799,26 +909,10 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(());
     }
+    // Developer check: record the main display for 3 s at 60 fps and verify the video file.
     if args.iter().any(|a| a == "--selftest-record") {
-        let dir = std::env::temp_dir().join("open-loom-selftest");
-        let rec = Recorder::start(Target::Screen).expect("capture start");
-        std::thread::sleep(std::time::Duration::from_millis(2000));
-        let p = rec.finish("selftest".into());
-        let ok = p.save(&dir).is_ok();
-        println!(
-            "frames={} images={} mouse={} clicks={} size={}x{} saved={}",
-            p.frames.len(),
-            p.images.len(),
-            p.mouse.len(),
-            p.clicks.len(),
-            p.width,
-            p.height,
-            ok
-        );
-        let back = project::Project::load(&dir).map(|q| q.images.len()).unwrap_or(0);
-        println!("reloaded images={back}");
-        let _ = std::fs::remove_dir_all(&dir);
-        return Ok(());
+        let ok = selftest_record(args.iter().any(|a| a == "--keep"));
+        std::process::exit(if ok { 0 } else { 1 });
     }
 
     let mut vp = egui::ViewportBuilder::default()
@@ -840,6 +934,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, seek_ms)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, open, seek_ms)))),
     )
 }

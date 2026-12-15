@@ -1,10 +1,8 @@
-//! Renders the edited recording to MP4 (through ffmpeg) or GIF, on a worker thread.
+//! Renders the edited recording to MP4 (hardware encoder) or GIF, on a worker thread.
 
 use crate::render;
 use openloom_core::project::Project;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -56,37 +54,14 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
 }
 
-pub fn find_ffmpeg() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = vec![PathBuf::from("ffmpeg")];
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("ffmpeg.exe"));
-        }
-    }
-    candidates.push(PathBuf::from(r"C:\Program Files\ffmpeg\bin\ffmpeg.exe"));
-    candidates.into_iter().find(|c| {
-        let mut cmd = Command::new(c);
-        cmd.arg("-version").stdout(Stdio::null()).stderr(Stdio::null());
-        hide_console(&mut cmd);
-        cmd.status().map(|s| s.success()).unwrap_or(false)
-    })
-}
-
-fn hide_console(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let _ = cmd;
-}
-
 pub fn output_size(p: &Project, o: &Options) -> (u32, u32) {
     let h = RESOLUTIONS[o.resolution.min(RESOLUTIONS.len() - 1)]
         .1
         .unwrap_or(p.height);
     let h = if o.format == Format::Gif { h.min(720) } else { h };
-    render::canvas_size(p, h)
+    let (w, h) = render::canvas_size(p, h);
+    // Video encoders need even sizes.
+    (w.max(2) & !1, h.max(2) & !1)
 }
 
 pub fn start(project: Project, o: Options) -> Job {
@@ -118,61 +93,32 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
     };
     match o.format {
         Format::Mp4 => {
-            let ff = find_ffmpeg()
-                .ok_or("MP4 export needs ffmpeg, which was not found on this PC. Choose GIF, or install ffmpeg.")?;
-            let crf = match o.quality {
-                Quality::High => "18",
-                Quality::Medium => "23",
-                Quality::Low => "28",
+            let bitrate = openloom_media::writer_bitrate(w, h, fps);
+            let bitrate = match o.quality {
+                Quality::High => bitrate * 3 / 2,
+                Quality::Medium => bitrate,
+                Quality::Low => bitrate / 2,
             };
-            let mut cmd = Command::new(ff);
-            cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
-                .arg(format!("{w}x{h}"))
-                .args([
-                    "-r",
-                    &fps.to_string(),
-                    "-i",
-                    "-",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-tune",
-                    "zerolatency",
-                    "-crf",
-                    crf,
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                ])
-                .arg(&o.path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            hide_console(&mut cmd);
-            let mut child = cmd.spawn().map_err(|e| format!("Could not start ffmpeg: {e}"))?;
-            {
-                let stdin = child.stdin.as_mut().ok_or("ffmpeg input closed")?;
-                for i in 0..total {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        return Err("Export cancelled".into());
-                    }
-                    let pix = frame_at(i, &mut cache)?;
-                    stdin
-                        .write_all(pix.data())
-                        .map_err(|e| format!("ffmpeg stopped: {e}"))?;
-                    if let Ok(mut s) = st.lock() {
-                        s.done = i + 1;
-                    }
+            let mut opts = openloom_media::WriterOptions::new(w, h, fps);
+            opts.bitrate = Some(bitrate);
+            let mut writer = openloom_media::VideoWriter::create(&o.path, opts).map_err(|e| e.to_string())?;
+            for i in 0..total {
+                if cancel.load(Ordering::Relaxed) {
+                    drop(writer);
+                    let _ = std::fs::remove_file(&o.path);
+                    return Err("Export cancelled".into());
+                }
+                let pix = frame_at(i, &mut cache)?;
+                writer
+                    .push_rgba(pix.data(), i as f64 * 1000.0 / fps as f64)
+                    .map_err(|e| format!("Encoder stopped: {e}"))?;
+                if let Ok(mut s) = st.lock() {
+                    s.done = i + 1;
                 }
             }
-            drop(child.stdin.take());
-            let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-            if !ok {
-                return Err("ffmpeg could not finish the video".into());
-            }
+            writer
+                .finish()
+                .map_err(|e| format!("Could not finish the video: {e}"))?;
         }
         Format::Gif => {
             use image::codecs::gif::{GifEncoder, Repeat};

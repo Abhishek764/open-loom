@@ -1,20 +1,15 @@
-//! Screen, window and area capture plus mouse tracking (Windows GDI).
+//! Recording session: screen video from the capture engine, plus mouse, clicks and hotkeys.
+//! Also window listing and the still screenshot used by the area picker.
 
-use openloom_core::project::{Click, FrameRef, MouseSample, Project, Settings};
+use openloom_capture::{RecordOptions, ScreenRecording, Source};
+use openloom_core::project::{Click, Crop, MouseSample, Project, VideoClip};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// Capture rate of the GDI fallback grabber.
-pub const CAPTURE_FPS: u32 = 30;
-/// The frame clock restarts when it falls more than this many frames behind.
-pub const CATCH_UP_FRAMES: u32 = 4;
 /// Hotkey polling period.
 pub const HOTKEY_PERIOD_MS: u64 = 15;
-/// Stored frames are at most this wide.
-pub const MAX_STORE_WIDTH: u32 = 1920;
-pub const JPEG_QUALITY: u8 = 82;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -299,172 +294,100 @@ fn target_rect(t: Target) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-struct Clock {
-    started: Instant,
-    paused_total: Duration,
-    paused_at: Option<Instant>,
-}
-
-impl Clock {
-    fn now_ms(&self) -> f64 {
-        let end = self.paused_at.unwrap_or_else(Instant::now);
-        (end.duration_since(self.started).saturating_sub(self.paused_total)).as_secs_f64() * 1000.0
-    }
-}
-
 #[derive(Default)]
 struct RecData {
-    frames: Vec<FrameRef>,
-    images: Vec<Vec<u8>>,
     mouse: Vec<MouseSample>,
     clicks: Vec<Click>,
+    /// Screen rectangle the mouse is measured against.
     rect: (i32, i32, i32, i32),
 }
 
+/// A recording in progress: screen video from the capture engine plus mouse and hotkeys.
 pub struct Recorder {
+    screen: ScreenRecording,
     stop: Arc<AtomicBool>,
-    clock: Arc<Mutex<Clock>>,
     data: Arc<Mutex<RecData>>,
     pub hotkey_stop: Arc<AtomicBool>,
     pub hotkey_pause: Arc<AtomicBool>,
     hook_thread: Arc<AtomicU32>,
     threads: Vec<std::thread::JoinHandle<()>>,
-    store_w: u32,
-    store_h: u32,
-    rec_w: u32,
-    rec_h: u32,
+    name: String,
+    folder: PathBuf,
+    size: (u32, u32),
+    crop: Option<Crop>,
 }
 
 impl Recorder {
-    pub fn start(target: Target) -> Option<Recorder> {
-        let (_, _, w0, h0) = target_rect(target)?;
-        let rec_w = (w0.max(16) as u32) & !1;
-        let rec_h = (h0.max(16) as u32) & !1;
-        let k = (MAX_STORE_WIDTH as f32 / rec_w as f32).min(1.0);
-        let store_w = ((rec_w as f32 * k) as u32).max(16) & !1;
-        let store_h = ((rec_h as f32 * k) as u32).max(16) & !1;
+    /// Start recording `target` into a new project folder named `name`.
+    pub fn start(target: Target, fps: u32, name: String) -> Result<Recorder, String> {
+        let folder = openloom_core::project::projects_root().join(&name);
+        let (source, crop_rect) = match target {
+            Target::Screen => (Source::Primary, None),
+            Target::Window(h) => (Source::Window(h), None),
+            Target::Region { x, y, w, h } => (Source::Primary, Some((x, y, w, h))),
+        };
+        let rect0 = target_rect(target).ok_or("That window or area can't be recorded.")?;
+        let mut opts = RecordOptions::new(source, &folder);
+        opts.fps = fps;
+        let screen = ScreenRecording::start(opts).map_err(|e| e.to_string())?;
+        let (vw, vh) = screen.size();
+        let (crop, size) = match crop_rect {
+            Some((x, y, w, h)) => {
+                let (sx, sy, sw, sh) = sys::screen_rect();
+                let c = Crop {
+                    x: (x - sx) as f32 / sw.max(1) as f32,
+                    y: (y - sy) as f32 / sh.max(1) as f32,
+                    w: w as f32 / sw.max(1) as f32,
+                    h: h as f32 / sh.max(1) as f32,
+                };
+                (Some(c), ((w.max(2) as u32) & !1, (h.max(2) as u32) & !1))
+            }
+            None => (None, (vw, vh)),
+        };
 
         let stop = Arc::new(AtomicBool::new(false));
-        let clock = Arc::new(Mutex::new(Clock {
-            started: Instant::now(),
-            paused_total: Duration::ZERO,
-            paused_at: None,
-        }));
         let data = Arc::new(Mutex::new(RecData {
-            rect: (0, 0, w0, h0),
+            rect: rect0,
             ..Default::default()
         }));
         let hotkey_stop = Arc::new(AtomicBool::new(false));
         let hotkey_pause = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
 
-        // Encoders
-        let (tx, rx) = mpsc::sync_channel::<(usize, Vec<u8>)>(6);
-        let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..3 {
-            let rx = rx.clone();
-            let data = data.clone();
-            threads.push(std::thread::spawn(move || loop {
-                let msg = { rx.lock().ok().and_then(|r| r.recv().ok()) };
-                let Some((idx, rgb)) = msg else { break };
-                let mut buf = Vec::new();
-                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, JPEG_QUALITY);
-                if enc
-                    .encode(&rgb, store_w, store_h, image::ExtendedColorType::Rgb8)
-                    .is_ok()
-                {
-                    if let Ok(mut d) = data.lock() {
-                        if d.images.len() <= idx {
-                            d.images.resize(idx + 1, Vec::new());
-                        }
-                        d.images[idx] = buf;
-                    }
-                }
-            }));
-        }
-
-        // Frame grabber
-        {
-            let stop = stop.clone();
-            let clock = clock.clone();
-            let data = data.clone();
+        // Windows move and resize: keep the mouse measured against the current rectangle.
+        if let Target::Window(_) = target {
+            let (stop, data) = (stop.clone(), data.clone());
             threads.push(std::thread::spawn(move || {
-                let period = Duration::from_secs_f64(1.0 / CAPTURE_FPS as f64);
-                let mut next_index = 0usize;
-                let mut last_sig: Option<u64> = None;
-                let mut next = Instant::now();
                 while !stop.load(Ordering::Relaxed) {
-                    let paused = clock.lock().map(|c| c.paused_at.is_some()).unwrap_or(false);
-                    if !paused {
-                        if let Some(r) = target_rect(target) {
-                            if let Ok(mut d) = data.lock() {
-                                d.rect = r;
-                            }
-                            let t = clock.lock().map(|c| c.now_ms()).unwrap_or(0.0);
-                            if let Some(rgb) = sys::grab(r.0, r.1, r.2, r.3, store_w as i32, store_h as i32) {
-                                let sig = signature(&rgb);
-                                let image = if last_sig == Some(sig) && next_index > 0 {
-                                    next_index - 1
-                                } else {
-                                    let idx = next_index;
-                                    next_index += 1;
-                                    if tx.send((idx, rgb)).is_err() {
-                                        break;
-                                    }
-                                    idx
-                                };
-                                last_sig = Some(sig);
-                                if let Ok(mut d) = data.lock() {
-                                    d.frames.push(FrameRef { t_ms: t, image });
-                                }
-                            }
+                    if let Some(r) = target_rect(target) {
+                        if let Ok(mut d) = data.lock() {
+                            d.rect = r;
                         }
                     }
-                    // Fixed deadlines: wait for the next slot; when far behind, restart from now.
-                    next += period;
-                    let now = Instant::now();
-                    if next > now {
-                        std::thread::sleep(next - now);
-                    } else if now - next > period * CATCH_UP_FRAMES {
-                        next = now;
-                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                drop(tx);
             }));
         }
 
-        // Mouse: event-driven low-level hook.
-        // Every event is kept with its kind; button-down events become clicks.
+        // Mouse: event-driven low-level hook, stamped on the video clock.
         let hook_thread = Arc::new(AtomicU32::new(0));
         {
-            let clock = clock.clone();
+            let clock = screen.clock();
             let data = data.clone();
             let tid = hook_thread.clone();
-            // First sample at the starting cursor position.
             let (cx0, cy0) = sys::cursor();
             if let Ok(mut d) = data.lock() {
-                let (rx, ry, rw, rh) = d.rect;
-                let x = (cx0 - rx) as f32 / rw.max(1) as f32;
-                let y = (cy0 - ry) as f32 / rh.max(1) as f32;
-                d.mouse.push(MouseSample {
-                    t_ms: 0.0,
-                    x: x.clamp(-0.05, 1.05),
-                    y: y.clamp(-0.05, 1.05),
-                });
+                let (x, y) = normalise(d.rect, cx0, cy0);
+                d.mouse.push(MouseSample { t_ms: 0.0, x, y });
             }
             threads.push(std::thread::spawn(move || {
                 let sink: sys::MouseSink = Box::new(move |kind, cx, cy| {
-                    let (paused, t) = clock
-                        .lock()
-                        .map(|c| (c.paused_at.is_some(), c.now_ms()))
-                        .unwrap_or((true, 0.0));
-                    if paused {
+                    if clock.is_paused() {
                         return;
                     }
+                    let t = clock.now_ms();
                     if let Ok(mut d) = data.lock() {
-                        let (rx, ry, rw, rh) = d.rect;
-                        let x = ((cx - rx) as f32 / rw.max(1) as f32).clamp(-0.05, 1.05);
-                        let y = ((cy - ry) as f32 / rh.max(1) as f32).clamp(-0.05, 1.05);
+                        let (x, y) = normalise(d.rect, cx, cy);
                         d.mouse.push(MouseSample { t_ms: t, x, y });
                         let inside = (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
                         if inside && matches!(kind, 2 | 4 | 6) {
@@ -503,48 +426,46 @@ impl Recorder {
             }));
         }
 
-        Some(Recorder {
+        Ok(Recorder {
+            screen,
             stop,
-            clock,
             data,
             hotkey_stop,
             hotkey_pause,
             hook_thread,
             threads,
-            store_w,
-            store_h,
-            rec_w,
-            rec_h,
+            name,
+            folder,
+            size,
+            crop,
         })
     }
 
     pub fn elapsed_ms(&self) -> f64 {
-        self.clock.lock().map(|c| c.now_ms()).unwrap_or(0.0)
+        self.screen.elapsed_ms()
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.screen.frames()
     }
 
     pub fn is_paused(&self) -> bool {
-        self.clock.lock().map(|c| c.paused_at.is_some()).unwrap_or(false)
+        self.screen.is_paused()
     }
 
     pub fn set_paused(&self, pause: bool) {
-        if let Ok(mut c) = self.clock.lock() {
-            match (pause, c.paused_at) {
-                (true, None) => c.paused_at = Some(Instant::now()),
-                (false, Some(at)) => {
-                    c.paused_total += at.elapsed();
-                    c.paused_at = None;
-                }
-                _ => {}
-            }
+        if pause {
+            let _ = self.screen.pause();
+        } else {
+            self.screen.resume();
         }
     }
 
-    pub fn finish(mut self, name: String) -> Project {
+    fn stop_threads(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         // End the hook's message loop; retry until its thread has a queue and exits.
         for _ in 0..200 {
-            let id = self.hook_thread.load(Ordering::SeqCst);
-            sys::stop_hook_thread(id);
+            sys::stop_hook_thread(self.hook_thread.load(Ordering::SeqCst));
             if self.threads.iter().all(|t| t.is_finished()) {
                 break;
             }
@@ -553,41 +474,49 @@ impl Recorder {
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+
+    /// Stop and build the project. Its folder already holds the video files.
+    pub fn finish(mut self) -> Result<Project, String> {
+        self.stop_threads();
+        let result = self.screen.stop().map_err(|e| e.to_string())?;
         let d = std::mem::take(&mut *self.data.lock().unwrap_or_else(|e| e.into_inner()));
-        let _ = (self.store_w, self.store_h);
-        let mut p = Project {
-            name,
-            width: self.rec_w,
-            height: self.rec_h,
-            frames: d.frames,
-            mouse: d.mouse,
-            clicks: d.clicks,
-            zooms: Vec::new(),
-            trim_start: 0.0,
-            trim_end: 0.0,
-            settings: Settings::default(),
-            images: d.images,
-            folder: None,
-        };
-        // Drop frames whose picture failed to encode.
-        let images = &p.images;
-        p.frames
-            .retain(|f| images.get(f.image).map(|b| !b.is_empty()).unwrap_or(false));
-        let dur = p.duration();
+        let mut p = Project::empty(self.name, self.size.0, self.size.1);
+        p.screen = result
+            .segments
+            .iter()
+            .map(|s| VideoClip {
+                file: s
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+            })
+            .collect();
+        p.crop = self.crop;
+        p.mouse = d.mouse;
+        p.clicks = d.clicks;
+        p.folder = Some(self.folder);
+        let dur = p.duration().max(result.duration_ms);
         p.trim_end = dur;
         p.zooms = openloom_core::project::auto_zooms(&p.clicks, dur, 2.0);
-        p
+        Ok(p)
+    }
+
+    /// Stop and delete everything recorded.
+    pub fn discard(mut self) {
+        self.stop_threads();
+        let folder = self.folder.clone();
+        let _ = self.screen.stop();
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 
-fn signature(rgb: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let step = (rgb.len() / 40_000).max(1);
-    let mut i = 0;
-    while i < rgb.len() {
-        h ^= rgb[i] as u64;
-        h = h.wrapping_mul(0x1000_0000_01b3);
-        i += step;
-    }
-    h ^ rgb.len() as u64
+fn normalise(rect: (i32, i32, i32, i32), cx: i32, cy: i32) -> (f32, f32) {
+    let (rx, ry, rw, rh) = rect;
+    let x = ((cx - rx) as f32 / rw.max(1) as f32).clamp(-0.05, 1.05);
+    let y = ((cy - ry) as f32 / rh.max(1) as f32).clamp(-0.05, 1.05);
+    (x, y)
 }

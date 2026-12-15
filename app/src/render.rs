@@ -3,7 +3,7 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use openloom_core::motion::MotionTrack;
-use openloom_core::project::{Background, ClickEffect, Project};
+use openloom_core::project::{Background, ClickEffect, Crop, Project};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
     Point, Shader, SpreadMode, Stroke, Transform,
@@ -104,21 +104,71 @@ fn solid(c: Color) -> Paint<'static> {
     p
 }
 
-/// Decoded-frame cache.
+/// Which picture the cache holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Image(usize),
+    /// Clip index and the frame's time inside its file.
+    Video(usize, f64),
+}
+
+/// Decoded-frame cache: one open reader per video clip, plus the last picture.
 #[derive(Default)]
 pub struct FrameCache {
-    idx: Option<usize>,
+    shown: Option<Shown>,
     pix: Option<Pixmap>,
+    readers: Vec<Option<openloom_media::VideoReader>>,
 }
 
 impl FrameCache {
-    pub fn get(&mut self, p: &Project, image: usize) -> Option<&Pixmap> {
-        if self.idx != Some(image) {
-            self.pix = p.images.get(image).and_then(|bytes| decode(bytes));
-            self.idx = Some(image);
+    /// The screen picture at recording time `t`, cropped to the recorded area.
+    pub fn frame_at(&mut self, p: &Project, t: f64) -> Option<&Pixmap> {
+        if p.screen.is_empty() {
+            let image = p.image_at(t);
+            if self.shown != Some(Shown::Image(image)) {
+                self.pix = p.images.get(image).and_then(|bytes| decode(bytes));
+                self.shown = Some(Shown::Image(image));
+            }
+            return self.pix.as_ref();
+        }
+        let (clip, local) = p.clip_at(t)?;
+        if self.readers.len() < p.screen.len() {
+            self.readers.resize_with(p.screen.len(), || None);
+        }
+        if self.readers[clip].is_none() {
+            self.readers[clip] = p
+                .clip_path(clip)
+                .and_then(|path| openloom_media::VideoReader::open(&path).ok());
+        }
+        let frame = self.readers[clip].as_mut()?.frame_at(local).ok()??;
+        let key = Shown::Video(clip, frame.t_ms);
+        if self.shown != Some(key) {
+            self.pix = to_pixmap(frame, p.crop);
+            self.shown = Some(key);
         }
         self.pix.as_ref()
     }
+}
+
+/// Copy a decoded frame (or the cropped part of it) into a pixmap.
+fn to_pixmap(f: &openloom_media::VideoFrame, crop: Option<Crop>) -> Option<Pixmap> {
+    let (fw, fh) = (f.width as usize, f.height as usize);
+    let (x0, y0, w, h) = match crop {
+        Some(c) => {
+            let x0 = ((c.x * fw as f32).round() as usize).min(fw.saturating_sub(1));
+            let y0 = ((c.y * fh as f32).round() as usize).min(fh.saturating_sub(1));
+            let w = ((c.w * fw as f32).round() as usize).clamp(1, fw - x0);
+            let h = ((c.h * fh as f32).round() as usize).clamp(1, fh - y0);
+            (x0, y0, w, h)
+        }
+        None => (0, 0, fw, fh),
+    };
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in y0..y0 + h {
+        let row = (y * fw + x0) * 4;
+        out.extend_from_slice(f.rgba.get(row..row + w * 4)?);
+    }
+    Pixmap::from_vec(out, tiny_skia::IntSize::from_wh(w as u32, h as u32)?)
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Pixmap> {
@@ -236,7 +286,7 @@ pub fn render(p: &Project, motion: &MotionTrack, cache: &mut FrameCache, t: f64,
         Transform::identity(),
         None,
     );
-    if let Some(frame) = cache.get(p, p.image_at(t)) {
+    if let Some(frame) = cache.frame_at(p, t) {
         // Stored images may be smaller than the recorded area (downscaled on capture).
         let kx = iw / frame.width() as f32;
         let ky = ih / frame.height() as f32;

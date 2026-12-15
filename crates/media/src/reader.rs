@@ -12,6 +12,34 @@ const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Seek instead of decoding forward when the wanted time is further ahead than this.
 const FORWARD_DECODE_LIMIT_MS: f64 = 1000.0;
 
+/// The picture area inside the decoded buffer: codecs pad frames to whole blocks
+/// (1080 rows are stored as 1088), and the aperture says which part is real.
+fn visible_area(reader: &IMFSourceReader) -> Result<(u32, u32, u32, u32, u32)> {
+    unsafe {
+        let current = reader.GetCurrentMediaType(STREAM)?;
+        let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let (cw, ch) = ((size >> 32) as u32, size as u32);
+        let native = reader.GetNativeMediaType(STREAM, 0).ok();
+        for t in [Some(current), native].into_iter().flatten() {
+            for key in [&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE] {
+                let mut area = MFVideoArea::default();
+                let bytes = std::slice::from_raw_parts_mut(
+                    &mut area as *mut MFVideoArea as *mut u8,
+                    std::mem::size_of::<MFVideoArea>(),
+                );
+                if t.GetBlob(key, bytes, None).is_ok() && area.Area.cx > 0 && area.Area.cy > 0 {
+                    let ox = (area.OffsetX.value.max(0) as u32).min(cw);
+                    let oy = (area.OffsetY.value.max(0) as u32).min(ch);
+                    let w = (area.Area.cx as u32).min(cw - ox);
+                    let h = (area.Area.cy as u32).min(ch - oy);
+                    return Ok((ox, oy, w, h, cw));
+                }
+            }
+        }
+        Ok((0, 0, cw, ch, cw))
+    }
+}
+
 fn startup() {
     // Each thread needs COM; a thread that already chose another mode keeps it, which is fine.
     unsafe {
@@ -23,8 +51,13 @@ fn startup() {
 /// Decodes one video file. Not shared between threads: open one per thread.
 pub struct VideoReader {
     reader: IMFSourceReader,
+    /// Visible picture: offset inside the decoded buffer, then size.
+    left: u32,
+    top: u32,
     width: u32,
     height: u32,
+    /// Width of the decoded buffer, padding included.
+    coded_width: u32,
     duration_ms: f64,
     /// Most recent frame handed out by [`VideoReader::frame_at`].
     current: Option<VideoFrame>,
@@ -51,15 +84,16 @@ impl VideoReader {
                 .map_err(|e| path_error(path, e))?;
             reader.SetStreamSelection(STREAM, true)?;
 
-            let got = reader.GetCurrentMediaType(STREAM)?;
-            let size = got.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let (width, height) = ((size >> 32) as u32, size as u32);
+            let (left, top, width, height, coded_width) = visible_area(&reader)?;
 
             let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)?;
             let ticks = u64::try_from(&pv).unwrap_or(0);
             Ok(VideoReader {
                 reader,
+                left,
+                top,
                 width,
+                coded_width,
                 height,
                 duration_ms: ticks as f64 / 10_000.0,
                 current: None,
@@ -103,9 +137,7 @@ impl VideoReader {
                 return Ok(None);
             }
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                let got = unsafe { self.reader.GetCurrentMediaType(STREAM)? };
-                let size = unsafe { got.GetUINT64(&MF_MT_FRAME_SIZE)? };
-                (self.width, self.height) = ((size >> 32) as u32, size as u32);
+                (self.left, self.top, self.width, self.height, self.coded_width) = visible_area(&self.reader)?;
             }
             let Some(sample) = sample else { continue };
             return Ok(Some(self.convert(&sample, ts)?));
@@ -114,13 +146,15 @@ impl VideoReader {
 
     fn convert(&self, sample: &IMFSample, ts: i64) -> Result<VideoFrame> {
         let (w, h) = (self.width as usize, self.height as usize);
+        let (left, top) = (self.left as isize, self.top as isize);
         let mut rgba = vec![0u8; w * h * 4];
         unsafe {
             let duration = sample.GetSampleDuration().unwrap_or(0);
             let buf = sample.ConvertToContiguousBuffer()?;
             let mut copy_rows = |base: *const u8, pitch: isize| {
                 for y in 0..h {
-                    let src = std::slice::from_raw_parts(base.offset(y as isize * pitch), w * 4);
+                    let start = (top + y as isize) * pitch + left * 4;
+                    let src = std::slice::from_raw_parts(base.offset(start), w * 4);
                     let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
                     for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
                         *d = [s[2], s[1], s[0], 255];
@@ -137,8 +171,9 @@ impl VideoReader {
                 let mut ptr: *mut u8 = std::ptr::null_mut();
                 let mut len = 0u32;
                 buf.Lock(&mut ptr, None, Some(&mut len))?;
-                if (len as usize) >= w * h * 4 {
-                    copy_rows(ptr, (w * 4) as isize);
+                let pitch = self.coded_width as usize * 4;
+                if (len as usize) >= (self.top as usize + h) * pitch {
+                    copy_rows(ptr, pitch as isize);
                 }
                 buf.Unlock()?;
             }

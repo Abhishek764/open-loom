@@ -1,6 +1,6 @@
 //! A built-in sample recording (drawn, not captured) so the editor can be tried at once.
 
-use openloom_core::project::{auto_zooms, Click, FrameRef, MouseSample, Project, Settings};
+use openloom_core::project::{auto_zooms, Click, FrameRef, MouseSample, Project};
 use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect, Transform};
 
 const W: u32 = 1600;
@@ -133,18 +133,12 @@ pub fn sample_project() -> Project {
         frames.push(FrameRef { t_ms: t, image: page });
         t += 50.0;
     }
-    Project {
-        name: "Sample recording".into(),
-        width: W,
-        height: H,
-        frames,
-        mouse,
-        zooms: auto_zooms(&clicks, dur, 2.0),
-        clicks,
-        trim_start: 0.0,
-        trim_end: dur,
-        settings: Settings::default(),
-        images,
-        folder: None,
-    }
+    let mut p = Project::empty("Sample recording", W, H);
+    p.frames = frames;
+    p.mouse = mouse;
+    p.zooms = auto_zooms(&clicks, dur, 2.0);
+    p.clicks = clicks;
+    p.trim_end = dur;
+    p.images = images;
+    p
 }

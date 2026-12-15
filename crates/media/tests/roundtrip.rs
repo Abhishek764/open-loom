@@ -98,3 +98,41 @@ fn reading_in_order_yields_every_frame() {
     }
     assert!((n - 60).abs() <= 1, "{n} frames");
 }
+
+#[test]
+fn sizes_that_are_not_a_multiple_of_16_decode_at_their_real_size() {
+    // H.264 stores 180 rows as 192; the reader must hand back the 180 that were written.
+    let (w, h) = (320u32, 180u32);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("odd.mp4");
+    let mut wr = VideoWriter::create(&path, WriterOptions::new(w, h, 30)).unwrap();
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let y = i as u32 / w;
+        *p = if y >= h - 20 {
+            [250, 250, 250, 255]
+        } else {
+            [10, 10, 10, 255]
+        };
+    }
+    for i in 0..10 {
+        wr.push_rgba(&px, i as f64 * 33.3).unwrap();
+    }
+    wr.finish().unwrap();
+    let mut r = VideoReader::open(&path).unwrap();
+    assert_eq!(r.size(), (w, h));
+    let f = r.frame_at(100.0).unwrap().unwrap();
+    assert_eq!((f.width, f.height), (w, h));
+    assert_eq!(f.rgba.len(), (w * h * 4) as usize);
+    // Bottom band is white: rows were not shifted by padding.
+    assert!(
+        close(pixel(f, w / 2, h - 5), [250, 250, 250]),
+        "{:?}",
+        pixel(f, w / 2, h - 5)
+    );
+    assert!(
+        close(pixel(f, w / 2, h - 30), [10, 10, 10]),
+        "{:?}",
+        pixel(f, w / 2, h - 30)
+    );
+}

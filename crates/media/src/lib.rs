@@ -9,7 +9,7 @@ mod reader;
 mod writer;
 
 pub use reader::VideoReader;
-pub use writer::{VideoWriter, WriterOptions};
+pub use writer::{suggested_bitrate as writer_bitrate, VideoWriter, WriterOptions};
 
 /// One decoded picture, top row first, 4 bytes per pixel (R, G, B, A).
 #[derive(Clone)]

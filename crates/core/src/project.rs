@@ -39,6 +39,24 @@ pub struct ZoomSegment {
     pub manual: Option<(f32, f32)>,
 }
 
+/// One recorded video file and where it sits on the recording clock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VideoClip {
+    /// File name inside the project folder.
+    pub file: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+}
+
+/// Part of the video that was asked for, as shares of the video size.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClickEffect {
     None,
@@ -155,6 +173,12 @@ pub struct Project {
     pub trim_start: f64,
     pub trim_end: f64,
     pub settings: Settings,
+    /// Screen video, one clip per stretch between pauses.
+    #[serde(default)]
+    pub screen: Vec<VideoClip>,
+    /// Area of the screen video to show; None shows all of it.
+    #[serde(default)]
+    pub crop: Option<Crop>,
     /// JPEG bytes, one per distinct picture.
     #[serde(skip)]
     pub images: Vec<Vec<u8>>,
@@ -176,6 +200,8 @@ impl Project {
             trim_start: 0.0,
             trim_end: 0.0,
             settings: Settings::default(),
+            screen: Vec::new(),
+            crop: None,
             images: Vec::new(),
             folder: None,
         }
@@ -184,7 +210,25 @@ impl Project {
     pub fn duration(&self) -> f64 {
         let last_frame = self.frames.last().map(|f| f.t_ms).unwrap_or(0.0);
         let last_mouse = self.mouse.last().map(|m| m.t_ms).unwrap_or(0.0);
-        last_frame.max(last_mouse).max(1.0)
+        let last_clip = self.screen.last().map(|c| c.end_ms).unwrap_or(0.0);
+        last_frame.max(last_mouse).max(last_clip).max(1.0)
+    }
+
+    /// Which screen clip shows at recording time `t`, and the time inside that clip's file.
+    /// Before the first clip its first frame shows; after the last, its final frame stays up.
+    pub fn clip_at(&self, t: f64) -> Option<(usize, f64)> {
+        let first = self.screen.first()?;
+        if t <= first.start_ms {
+            return Some((0, 0.0));
+        }
+        let i = self.screen.partition_point(|c| c.start_ms <= t) - 1;
+        let c = &self.screen[i];
+        Some((i, t.min(c.end_ms) - c.start_ms))
+    }
+
+    /// Full path of screen clip `i`, once the project has a folder.
+    pub fn clip_path(&self, i: usize) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(&self.screen.get(i)?.file))
     }
 
     /// Index into `images` shown at time t.
@@ -220,6 +264,9 @@ impl Project {
         std::fs::create_dir_all(folder)?;
         let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         std::fs::write(folder.join("project.json"), json)?;
+        if self.images.is_empty() {
+            return Ok(());
+        }
         // frames.bin: [count u32][len u32, bytes]...
         let mut bin = Vec::new();
         bin.extend_from_slice(&(self.images.len() as u32).to_le_bytes());
@@ -233,7 +280,12 @@ impl Project {
     pub fn load(folder: &Path) -> std::io::Result<Project> {
         let json = std::fs::read(folder.join("project.json"))?;
         let mut p: Project = serde_json::from_slice(&json).map_err(std::io::Error::other)?;
-        let bin = std::fs::read(folder.join("frames.bin"))?;
+        p.folder = Some(folder.to_path_buf());
+        let bin_path = folder.join("frames.bin");
+        if !bin_path.exists() {
+            return Ok(p);
+        }
+        let bin = std::fs::read(bin_path)?;
         let rd = |o: usize| -> std::io::Result<u32> {
             bin.get(o..o + 4)
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -256,12 +308,17 @@ impl Project {
 }
 
 /// Where recordings are kept.
+/// Projects live under %LOCALAPPDATA%, not Videos: Windows' Controlled Folder Access
+/// blocks unsigned apps from writing to Videos. `OPENLOOM_PROJECTS` overrides the place.
 pub fn projects_root() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
+    if let Some(dir) = std::env::var_os("OPENLOOM_PROJECTS") {
+        return PathBuf::from(dir);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Videos").join("Open Loom")
+    base.join("Open Loom").join("Projects")
 }
 
 pub fn list_projects() -> Vec<(String, PathBuf, std::time::SystemTime)> {
