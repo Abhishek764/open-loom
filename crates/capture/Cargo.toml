@@ -7,6 +7,8 @@ repository.workspace = true
 description = "High frame-rate screen capture and hardware encoding for Open Loom"
 
 [dependencies]
+cpal = "0.18.2"
+hound = "3.5.1"
 windows-capture = "2.0.1"
 
 [dev-dependencies]

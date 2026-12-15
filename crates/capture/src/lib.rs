@@ -23,6 +23,8 @@ use windows_capture::settings::{
 };
 use windows_capture::window::Window;
 
+pub mod audio;
+
 /// What to record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -326,6 +328,16 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct ClockHandle(Arc<Shared>);
 
 impl ClockHandle {
+    /// A running clock not tied to a screen recording (audio-only takes, tests).
+    pub fn start() -> ClockHandle {
+        ClockHandle(Arc::new(Shared {
+            clock: Mutex::new(Clock::start()),
+            frames: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            live: AtomicBool::new(true),
+        }))
+    }
+
     pub fn now_ms(&self) -> f64 {
         self.0.now_ms()
     }
