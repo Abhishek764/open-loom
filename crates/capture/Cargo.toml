@@ -1,0 +1,19 @@
+[package]
+name = "openloom-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "High frame-rate screen capture and hardware encoding for Open Loom"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+windows-capture = "2.0.1"
+
+[dev-dependencies]
+mp4 = "0.14.0"
+tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
