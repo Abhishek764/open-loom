@@ -44,7 +44,7 @@ pub struct VideoWriter {
 
 impl VideoWriter {
     pub fn create(path: &Path, o: WriterOptions) -> Result<VideoWriter> {
-        if o.width % 2 != 0 || o.height % 2 != 0 || o.width == 0 || o.height == 0 {
+        if !o.width.is_multiple_of(2) || !o.height.is_multiple_of(2) || o.width == 0 || o.height == 0 {
             return Err(MediaError(format!(
                 "video size must be even and non-zero, got {}x{}",
                 o.width, o.height

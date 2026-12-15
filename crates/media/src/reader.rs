@@ -164,16 +164,11 @@ impl VideoReader {
             Some((false, true)) => {}
             _ => self.seek(t_ms)?,
         }
-        loop {
-            match self.next_frame()? {
-                Some(f) => {
-                    let done = f.t_ms + f.duration_ms.max(1.0) > t_ms;
-                    self.current = Some(f);
-                    if done {
-                        break;
-                    }
-                }
-                None => break,
+        while let Some(f) = self.next_frame()? {
+            let done = f.t_ms + f.duration_ms.max(1.0) > t_ms;
+            self.current = Some(f);
+            if done {
+                break;
             }
         }
         Ok(self.current.as_ref())
