@@ -1,0 +1,13 @@
+[package]
+name = "openloom-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Recording model and motion engine for Open Loom"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
