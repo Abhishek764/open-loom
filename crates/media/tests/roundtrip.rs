@@ -1,0 +1,104 @@
+use openloom_media::{VideoReader, VideoWriter, WriterOptions};
+
+const W: u32 = 320;
+const H: u32 = 240;
+const FPS: u32 = 30;
+
+/// Frame i: first second has a red top half and blue bottom half; second second is all green.
+fn frame(i: u32) -> Vec<u8> {
+    let mut px = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        for x in 0..W {
+            let c = if i < FPS {
+                if y < H / 2 {
+                    [230, 20, 20, 255]
+                } else {
+                    [20, 20, 230, 255]
+                }
+            } else {
+                [20, 200, 40, 255]
+            };
+            let o = ((y * W + x) * 4) as usize;
+            px[o..o + 4].copy_from_slice(&c);
+        }
+    }
+    px
+}
+
+fn write_sample(path: &std::path::Path) {
+    let mut w = VideoWriter::create(path, WriterOptions::new(W, H, FPS)).unwrap();
+    for i in 0..FPS * 2 {
+        w.push_rgba(&frame(i), i as f64 * 1000.0 / FPS as f64).unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn pixel(f: &openloom_media::VideoFrame, x: u32, y: u32) -> [u8; 3] {
+    let o = ((y * f.width + x) * 4) as usize;
+    [f.rgba[o], f.rgba[o + 1], f.rgba[o + 2]]
+}
+
+fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() < 40)
+}
+
+#[test]
+fn written_video_reads_back_with_its_size_and_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.mp4");
+    write_sample(&path);
+    let r = VideoReader::open(&path).unwrap();
+    assert_eq!(r.size(), (W, H));
+    assert!((r.duration_ms() - 2000.0).abs() < 60.0, "duration {}", r.duration_ms());
+}
+
+#[test]
+fn frames_decode_upright_with_the_right_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.mp4");
+    write_sample(&path);
+    let mut r = VideoReader::open(&path).unwrap();
+    let f = r.frame_at(500.0).unwrap().expect("frame at 0.5 s");
+    assert!(
+        close(pixel(&f, W / 2, 10), [230, 20, 20]),
+        "top {:?}",
+        pixel(&f, W / 2, 10)
+    );
+    assert!(
+        close(pixel(&f, W / 2, H - 10), [20, 20, 230]),
+        "bottom {:?}",
+        pixel(&f, W / 2, H - 10)
+    );
+}
+
+#[test]
+fn seeking_forward_and_back_returns_the_right_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.mp4");
+    write_sample(&path);
+    let mut r = VideoReader::open(&path).unwrap();
+    let late = r.frame_at(1500.0).unwrap().unwrap();
+    assert!(close(pixel(&late, 10, 10), [20, 200, 40]), "{:?}", pixel(&late, 10, 10));
+    let early = r.frame_at(200.0).unwrap().unwrap();
+    assert!(
+        close(pixel(&early, 10, 10), [230, 20, 20]),
+        "{:?}",
+        pixel(&early, 10, 10)
+    );
+}
+
+#[test]
+fn reading_in_order_yields_every_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.mp4");
+    write_sample(&path);
+    let mut r = VideoReader::open(&path).unwrap();
+    let mut n = 0;
+    let mut last_t = -1.0;
+    while let Some(f) = r.next_frame().unwrap() {
+        assert!(f.t_ms > last_t, "timestamps go backwards");
+        last_t = f.t_ms;
+        n += 1;
+    }
+    assert!((n as i32 - 60).abs() <= 1, "{n} frames");
+}
