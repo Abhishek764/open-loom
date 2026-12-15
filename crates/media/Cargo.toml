@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Video decoding and encoding for Open Loom (Media Foundation)"
 
 [dependencies]
+hound = "3.5.1"
 windows-capture = "2.0.1"
 
 [target.'cfg(windows)'.dependencies]
@@ -19,4 +20,5 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+mp4 = "0.14.0"
 tempfile = "3"

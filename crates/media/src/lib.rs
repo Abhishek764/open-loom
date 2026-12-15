@@ -5,9 +5,11 @@
 
 use std::path::Path;
 
+mod mix;
 mod reader;
 mod writer;
 
+pub use mix::{AudioInput, AudioMix, MIX_RATE};
 pub use reader::VideoReader;
 pub use writer::{suggested_bitrate as writer_bitrate, VideoWriter, WriterOptions};
 

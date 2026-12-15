@@ -15,6 +15,8 @@ pub struct WriterOptions {
     pub bitrate: Option<u32>,
     /// HEVC instead of H.264: smaller files, less widely playable.
     pub hevc: bool,
+    /// Add an AAC sound track (48 kHz stereo) fed by [`VideoWriter::push_audio`].
+    pub audio: bool,
 }
 
 impl WriterOptions {
@@ -25,6 +27,7 @@ impl WriterOptions {
             fps,
             bitrate: None,
             hevc: false,
+            audio: false,
         }
     }
 }
@@ -61,7 +64,10 @@ impl VideoWriter {
                 .sub_type(codec)
                 .frame_rate(o.fps)
                 .bitrate(bitrate),
-            AudioSettingsBuilder::default().disabled(true),
+            AudioSettingsBuilder::new()
+                .sample_rate(crate::MIX_RATE)
+                .channel_count(2)
+                .disabled(!o.audio),
             ContainerSettingsBuilder::default(),
             path,
         )
@@ -101,6 +107,19 @@ impl VideoWriter {
             .ok_or_else(|| MediaError("writer already finished".into()))?;
         enc.send_frame_buffer(&self.scratch, ticks)
             .map_err(|e| MediaError(e.to_string()))
+    }
+
+    /// Add sound: interleaved stereo at [`crate::MIX_RATE`], following on from the last call.
+    pub fn push_audio(&mut self, stereo: &[f32]) -> Result<()> {
+        let mut bytes = Vec::with_capacity(stereo.len() * 2);
+        for s in stereo {
+            bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+        }
+        let enc = self
+            .encoder
+            .as_mut()
+            .ok_or_else(|| MediaError("writer already finished".into()))?;
+        enc.send_audio_buffer(&bytes, 0).map_err(|e| MediaError(e.to_string()))
     }
 
     /// Flush and close the file.

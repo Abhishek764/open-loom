@@ -2219,6 +2219,8 @@ dependencies = [
 name = "openloom-media"
 version = "0.1.0"
 dependencies = [
+ "hound",
+ "mp4",
  "tempfile",
  "windows",
  "windows-capture",
