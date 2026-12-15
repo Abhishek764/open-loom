@@ -843,7 +843,22 @@ fn selftest_record(keep: bool) -> bool {
     ok
 }
 
+fn window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../../assets/icon-256.png"))
+        .ok()?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
+    // Installer and updater hooks: handles --veloapp-* arguments and exits when it does.
+    velopack::VelopackApp::build().run();
+
     // Real pixels for capture and cursor positions on scaled displays.
     #[cfg(windows)]
     unsafe {
@@ -919,6 +934,9 @@ fn main() -> eframe::Result<()> {
         .with_title(TITLE)
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([360.0, 52.0]);
+    if let Some(icon) = window_icon() {
+        vp = vp.with_icon(std::sync::Arc::new(icon));
+    }
     if shot.is_some() {
         vp = vp.with_active(false);
         #[cfg(windows)]

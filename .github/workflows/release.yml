@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  PACK_ID: OpenLoom
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Read version
+        id: v
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $tag.StartsWith($cargo)) { throw "Tag $tag does not match Cargo version $cargo" }
+          "version=$tag" >> $env:GITHUB_OUTPUT
+          if ($tag.Contains("-")) { "pre=--pre" >> $env:GITHUB_OUTPUT } else { "pre=" >> $env:GITHUB_OUTPUT }
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build
+        run: cargo build --release -p open-loom
+
+      - name: Stage files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/open-loom.exe dist/
+          Copy-Item LICENSE dist/LICENSE.txt
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install Velopack CLI
+        run: dotnet tool install -g vpk
+
+      - name: Fetch previous release (for delta updates)
+        continue-on-error: true
+        run: vpk download github --repoUrl https://github.com/${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pack installer
+        run: >
+          vpk pack
+          --packId ${{ env.PACK_ID }}
+          --packVersion ${{ steps.v.outputs.version }}
+          --packDir dist
+          --mainExe open-loom.exe
+          --packTitle "Open Loom"
+          --packAuthors "Open Loom contributors"
+          --icon assets/open-loom.ico
+
+      # Code signing: add AZURE_* secrets and pass --azureTrustedSignFile to vpk pack.
+
+      - name: Publish GitHub release
+        run: >
+          vpk upload github
+          --repoUrl https://github.com/${{ github.repository }}
+          --token ${{ secrets.GITHUB_TOKEN }}
+          --publish
+          ${{ steps.v.outputs.pre }}
+          --releaseName "Open Loom ${{ steps.v.outputs.version }}"
+          --tag ${{ github.ref_name }}
