@@ -128,9 +128,15 @@ impl Default for Settings {
             hide_idle_cursor: false,
             idle_hide_s: 2.5,
             cursor_motion: MotionPreset::Snappy,
-            cursor_spring: SpringParams { response: 0.32, damping_ratio: 0.9 },
+            cursor_spring: SpringParams {
+                response: 0.32,
+                damping_ratio: 0.9,
+            },
             zoom_motion: MotionPreset::Smooth,
-            zoom_spring: SpringParams { response: 0.6, damping_ratio: 0.95 },
+            zoom_spring: SpringParams {
+                response: 0.6,
+                damping_ratio: 0.95,
+            },
             motion_blur: false,
         }
     }
@@ -264,15 +270,12 @@ pub fn list_projects() -> Vec<(String, PathBuf, std::time::SystemTime)> {
         for e in rd.flatten() {
             let p = e.path();
             if p.join("project.json").exists() {
-                let t = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
+                let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 out.push((e.file_name().to_string_lossy().to_string(), p, t));
             }
         }
     }
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by_key(|e| std::cmp::Reverse(e.2));
     out
 }
 
@@ -308,7 +311,13 @@ pub fn auto_zooms(clicks: &[Click], duration: f64, level: f32) -> Vec<ZoomSegmen
             }
         }
         if end > start {
-            segs.push(ZoomSegment { start_ms: start, end_ms: end, level, enabled: true, manual: None });
+            segs.push(ZoomSegment {
+                start_ms: start,
+                end_ms: end,
+                level,
+                enabled: true,
+                manual: None,
+            });
         }
         i = j;
     }

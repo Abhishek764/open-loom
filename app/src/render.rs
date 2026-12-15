@@ -1,11 +1,12 @@
 //! Composes one finished video frame: background, padded rounded recording with
 //! shadow, zoom camera, drawn cursor and click effects. Used by preview and export.
+#![allow(clippy::field_reassign_with_default)]
 
 use openloom_core::motion::MotionTrack;
 use openloom_core::project::{Background, ClickEffect, Project};
 use tiny_skia::{
-    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder,
-    Pixmap, PixmapPaint, Point, Shader, SpreadMode, Stroke, Transform,
+    Color, FillRule, FilterQuality, GradientStop, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
+    Point, Shader, SpreadMode, Stroke, Transform,
 };
 
 /// Gradient backgrounds.
@@ -104,15 +105,10 @@ fn solid(c: Color) -> Paint<'static> {
 }
 
 /// Decoded-frame cache.
+#[derive(Default)]
 pub struct FrameCache {
     idx: Option<usize>,
     pix: Option<Pixmap>,
-}
-
-impl Default for FrameCache {
-    fn default() -> Self {
-        FrameCache { idx: None, pix: None }
-    }
 }
 
 impl FrameCache {
@@ -156,14 +152,7 @@ pub fn layout(p: &Project, cw: f32, ch: f32) -> Layout {
     }
 }
 
-pub fn render(
-    p: &Project,
-    motion: &MotionTrack,
-    cache: &mut FrameCache,
-    t: f64,
-    cw: u32,
-    ch: u32,
-) -> Option<Pixmap> {
+pub fn render(p: &Project, motion: &MotionTrack, cache: &mut FrameCache, t: f64, cw: u32, ch: u32) -> Option<Pixmap> {
     let s = &p.settings;
     let mut out = Pixmap::new(cw, ch)?;
     let (fw, fh) = (cw as f32, ch as f32);
@@ -175,13 +164,25 @@ pub fn render(
             let shader = LinearGradient::new(
                 Point::from_xy(0.0, 0.0),
                 Point::from_xy(fw, fh),
-                vec![GradientStop::new(0.0, color(g[0], 1.0)), GradientStop::new(1.0, color(g[1], 1.0))],
+                vec![
+                    GradientStop::new(0.0, color(g[0], 1.0)),
+                    GradientStop::new(1.0, color(g[1], 1.0)),
+                ],
                 SpreadMode::Pad,
                 Transform::identity(),
             )
             .unwrap_or(Shader::SolidColor(color(g[0], 1.0)));
-            let paint = Paint { shader, anti_alias: true, ..Default::default() };
-            out.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, fw, fh)?, &paint, Transform::identity(), None);
+            let paint = Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
+            out.fill_rect(
+                tiny_skia::Rect::from_xywh(0.0, 0.0, fw, fh)?,
+                &paint,
+                Transform::identity(),
+                None,
+            );
         }
         Background::Solid(i) => out.fill(color(SOLIDS[i.min(SOLIDS.len() - 1)], 1.0)),
     }
@@ -197,8 +198,20 @@ pub fn render(
             let f = k as f32 / layers as f32;
             let e = spread * f;
             let a = s.shadow / 100.0 * 0.07 * (1.0 - f);
-            if let Some(sp) = rrect(l.x - e, l.y - e + spread * 0.35, l.w + 2.0 * e, l.h + 2.0 * e, l.radius + e) {
-                out.fill_path(&sp, &solid(Color::from_rgba(0.0, 0.0, 0.0, a)?), FillRule::Winding, Transform::identity(), None);
+            if let Some(sp) = rrect(
+                l.x - e,
+                l.y - e + spread * 0.35,
+                l.w + 2.0 * e,
+                l.h + 2.0 * e,
+                l.radius + e,
+            ) {
+                out.fill_path(
+                    &sp,
+                    &solid(Color::from_rgba(0.0, 0.0, 0.0, a)?),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
             }
         }
     }
@@ -216,23 +229,44 @@ pub fn render(
 
     let mut mask = Mask::new(cw, ch)?;
     mask.fill_path(&frame_path, FillRule::Winding, true, Transform::identity());
-    out.fill_path(&frame_path, &solid(Color::from_rgba8(22, 23, 26, 255)), FillRule::Winding, Transform::identity(), None);
+    out.fill_path(
+        &frame_path,
+        &solid(Color::from_rgba8(22, 23, 26, 255)),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
     if let Some(frame) = cache.get(p, p.image_at(t)) {
         // Stored images may be smaller than the recorded area (downscaled on capture).
         let kx = iw / frame.width() as f32;
         let ky = ih / frame.height() as f32;
         let tr = Transform::from_row(sx * kx, 0.0, 0.0, sy * ky, l.x - vx * sx, l.y - vy * sy);
-        let paint = PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() };
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..Default::default()
+        };
         out.draw_pixmap(0, 0, frame.as_ref(), &paint, tr, Some(&mask));
     }
 
     // 4. Inset border (insetColor #59FFFFFF)
     if s.inset > 0.0 {
         let wpx = s.inset * l.w.min(l.h);
-        if let Some(ip) = rrect(l.x + wpx / 2.0, l.y + wpx / 2.0, l.w - wpx, l.h - wpx, (l.radius - wpx / 2.0).max(0.0)) {
+        if let Some(ip) = rrect(
+            l.x + wpx / 2.0,
+            l.y + wpx / 2.0,
+            l.w - wpx,
+            l.h - wpx,
+            (l.radius - wpx / 2.0).max(0.0),
+        ) {
             let mut st = Stroke::default();
             st.width = wpx;
-            out.stroke_path(&ip, &solid(Color::from_rgba8(255, 255, 255, 0x59)), &st, Transform::identity(), None);
+            out.stroke_path(
+                &ip,
+                &solid(Color::from_rgba8(255, 255, 255, 0x59)),
+                &st,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -245,7 +279,18 @@ pub fn render(
             let k = ((t - c.t_ms) / EFFECT_MS) as f32;
             let (cxn, cyn) = motion.cursor_at(c.t_ms);
             let (x, y) = to_canvas(cxn, cyn);
-            draw_effect(&mut out, s.click_effect, x, y, k, unit * zoom_k, Some(&mask), &frame_path, cw, ch);
+            draw_effect(
+                &mut out,
+                s.click_effect,
+                x,
+                y,
+                k,
+                unit * zoom_k,
+                Some(&mask),
+                &frame_path,
+                cw,
+                ch,
+            );
         }
     }
 
@@ -265,7 +310,15 @@ pub fn render(
 
 fn draw_cursor(out: &mut Pixmap, x: f32, y: f32, size: f32, alpha: f32, mask: Option<&Mask>) {
     // Arrow outline in 1/18 units.
-    let pts = [(0.0, 0.0), (0.0, 15.5), (3.8, 12.0), (6.6, 18.0), (9.2, 16.9), (6.5, 11.0), (11.6, 11.0)];
+    let pts = [
+        (0.0, 0.0),
+        (0.0, 15.5),
+        (3.8, 12.0),
+        (6.6, 18.0),
+        (9.2, 16.9),
+        (6.5, 11.0),
+        (11.6, 11.0),
+    ];
     let k = size / 18.0;
     let build = |dx: f32, dy: f32| {
         let mut pb = PathBuilder::new();
@@ -277,14 +330,32 @@ fn draw_cursor(out: &mut Pixmap, x: f32, y: f32, size: f32, alpha: f32, mask: Op
         pb.finish()
     };
     if let Some(sh) = build(size * 0.06, size * 0.1) {
-        out.fill_path(&sh, &solid(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * alpha).unwrap_or(Color::BLACK)), FillRule::Winding, Transform::identity(), mask);
+        out.fill_path(
+            &sh,
+            &solid(Color::from_rgba(0.0, 0.0, 0.0, 0.3 * alpha).unwrap_or(Color::BLACK)),
+            FillRule::Winding,
+            Transform::identity(),
+            mask,
+        );
     }
     if let Some(path) = build(0.0, 0.0) {
-        out.fill_path(&path, &solid(Color::from_rgba(0.06, 0.06, 0.07, alpha).unwrap_or(Color::BLACK)), FillRule::Winding, Transform::identity(), mask);
+        out.fill_path(
+            &path,
+            &solid(Color::from_rgba(0.06, 0.06, 0.07, alpha).unwrap_or(Color::BLACK)),
+            FillRule::Winding,
+            Transform::identity(),
+            mask,
+        );
         let mut st = Stroke::default();
         st.width = (size * 0.09).max(1.0);
         st.line_join = tiny_skia::LineJoin::Round;
-        out.stroke_path(&path, &solid(Color::from_rgba(1.0, 1.0, 1.0, alpha).unwrap_or(Color::WHITE)), &st, Transform::identity(), mask);
+        out.stroke_path(
+            &path,
+            &solid(Color::from_rgba(1.0, 1.0, 1.0, alpha).unwrap_or(Color::WHITE)),
+            &st,
+            Transform::identity(),
+            mask,
+        );
     }
 }
 
@@ -355,11 +426,24 @@ fn draw_effect(
                 if let Some(m2) = m2.as_mut() {
                     m2.fill_path(frame_path, FillRule::Winding, true, id);
                 }
-                out.fill_path(&path, &solid(Color::from_rgba(0.0, 0.0, 0.0, a).unwrap_or(Color::BLACK)), FillRule::EvenOdd, id, m2.as_ref());
+                out.fill_path(
+                    &path,
+                    &solid(Color::from_rgba(0.0, 0.0, 0.0, a).unwrap_or(Color::BLACK)),
+                    FillRule::EvenOdd,
+                    id,
+                    m2.as_ref(),
+                );
             }
         }
         ClickEffect::Firework => {
-            let cols = [0xFF0038FFu32, 0xFFFF8A00, 0xFFFFD600, 0xFF00FFFF, 0xFFFF00E5, 0xFFCCFF00];
+            let cols = [
+                0xFF0038FFu32,
+                0xFFFF8A00,
+                0xFFFFD600,
+                0xFF00FFFF,
+                0xFFFF00E5,
+                0xFFCCFF00,
+            ];
             for i in 0..12 {
                 let ang = i as f32 / 12.0 * std::f32::consts::TAU;
                 let r0 = unit * (6.0 + 30.0 * ease);

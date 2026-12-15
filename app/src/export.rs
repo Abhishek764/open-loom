@@ -1,7 +1,7 @@
 //! Renders the edited recording to MP4 (through ffmpeg) or GIF, on a worker thread.
 
-use openloom_core::project::Project;
 use crate::render;
+use openloom_core::project::Project;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -82,7 +82,9 @@ fn hide_console(cmd: &mut Command) {
 }
 
 pub fn output_size(p: &Project, o: &Options) -> (u32, u32) {
-    let h = RESOLUTIONS[o.resolution.min(RESOLUTIONS.len() - 1)].1.unwrap_or(p.height);
+    let h = RESOLUTIONS[o.resolution.min(RESOLUTIONS.len() - 1)]
+        .1
+        .unwrap_or(p.height);
     let h = if o.format == Format::Gif { h.min(720) } else { h };
     render::canvas_size(p, h)
 }
@@ -116,7 +118,8 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
     };
     match o.format {
         Format::Mp4 => {
-            let ff = find_ffmpeg().ok_or("MP4 export needs ffmpeg, which was not found on this PC. Choose GIF, or install ffmpeg.")?;
+            let ff = find_ffmpeg()
+                .ok_or("MP4 export needs ffmpeg, which was not found on this PC. Choose GIF, or install ffmpeg.")?;
             let crf = match o.quality {
                 Quality::High => "18",
                 Quality::Medium => "23",
@@ -125,7 +128,24 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
             let mut cmd = Command::new(ff);
             cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
                 .arg(format!("{w}x{h}"))
-                .args(["-r", &fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-crf", crf, "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+                .args([
+                    "-r",
+                    &fps.to_string(),
+                    "-i",
+                    "-",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-tune",
+                    "zerolatency",
+                    "-crf",
+                    crf,
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                ])
                 .arg(&o.path)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -140,7 +160,9 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
                         return Err("Export cancelled".into());
                     }
                     let pix = frame_at(i, &mut cache)?;
-                    stdin.write_all(pix.data()).map_err(|e| format!("ffmpeg stopped: {e}"))?;
+                    stdin
+                        .write_all(pix.data())
+                        .map_err(|e| format!("ffmpeg stopped: {e}"))?;
                     if let Ok(mut s) = st.lock() {
                         s.done = i + 1;
                     }

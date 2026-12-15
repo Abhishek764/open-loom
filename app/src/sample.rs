@@ -41,14 +41,35 @@ fn draw_page(page: usize) -> Vec<u8> {
     rect(&mut p, 280.0, 290.0, 830.0, 560.0, 0xFFFFFF);
     for i in 0..14 {
         let h = 80.0 + ((i * 37 + page * 53) % 300) as f32;
-        rect(&mut p, 320.0 + i as f32 * 55.0, 810.0 - h, 34.0, h, if i % 3 == 0 { 0x5685FF } else { 0xACB9FF });
+        rect(
+            &mut p,
+            320.0 + i as f32 * 55.0,
+            810.0 - h,
+            34.0,
+            h,
+            if i % 3 == 0 { 0x5685FF } else { 0xACB9FF },
+        );
     }
     // list + button
     rect(&mut p, 1140.0, 290.0, 400.0, 560.0, 0xFFFFFF);
     for i in 0..8 {
-        rect(&mut p, 1164.0, 320.0 + i as f32 * 52.0, 352.0, 34.0, if i == page { 0xE8EEFF } else { 0xF5F5F5 });
+        rect(
+            &mut p,
+            1164.0,
+            320.0 + i as f32 * 52.0,
+            352.0,
+            34.0,
+            if i == page { 0xE8EEFF } else { 0xF5F5F5 },
+        );
     }
-    rect(&mut p, 1300.0, 760.0, 200.0, 56.0, if page >= 4 { 0x16171A } else { 0x2C67FF });
+    rect(
+        &mut p,
+        1300.0,
+        760.0,
+        200.0,
+        56.0,
+        if page >= 4 { 0x16171A } else { 0x2C67FF },
+    );
     let img = image::RgbaImage::from_raw(W, H, p.data().to_vec()).expect("image");
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
     let mut buf = Vec::new();
@@ -81,13 +102,30 @@ pub fn sample_project() -> Project {
         let i = keys.partition_point(|k| k.0 <= t).max(1).min(keys.len() - 1);
         let (a, b) = (keys[i - 1], keys[i]);
         let k = (((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)) as f32;
-        let e = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
+        let e = if k < 0.5 {
+            4.0 * k * k * k
+        } else {
+            1.0 - (-2.0 * k + 2.0).powi(3) / 2.0
+        };
         // small hand jitter
         let j = ((t * 0.013).sin() * 0.002) as f32;
-        mouse.push(MouseSample { t_ms: t, x: a.1 + (b.1 - a.1) * e + j, y: a.2 + (b.2 - a.2) * e - j });
+        mouse.push(MouseSample {
+            t_ms: t,
+            x: a.1 + (b.1 - a.1) * e + j,
+            y: a.2 + (b.2 - a.2) * e - j,
+        });
         t += 8.0;
     }
-    let clicks: Vec<Click> = keys.iter().filter(|k| k.3).map(|k| Click { t_ms: k.0, x: k.1, y: k.2, button: 0 }).collect();
+    let clicks: Vec<Click> = keys
+        .iter()
+        .filter(|k| k.3)
+        .map(|k| Click {
+            t_ms: k.0,
+            x: k.1,
+            y: k.2,
+            button: 0,
+        })
+        .collect();
     let mut frames = Vec::new();
     let mut t = 0.0;
     while t <= dur {

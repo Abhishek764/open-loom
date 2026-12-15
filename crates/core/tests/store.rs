@@ -4,9 +4,24 @@ fn sample() -> Project {
     let mut p = Project::empty("Demo take", 1280, 720);
     p.frames = vec![FrameRef { t_ms: 0.0, image: 0 }, FrameRef { t_ms: 33.0, image: 1 }];
     p.images = vec![vec![1, 2, 3], vec![4, 5, 6, 7]];
-    p.mouse = vec![MouseSample { t_ms: 0.0, x: 0.2, y: 0.3 }];
-    p.clicks = vec![Click { t_ms: 10.0, x: 0.2, y: 0.3, button: 1 }];
-    p.zooms = vec![ZoomSegment { start_ms: 0.0, end_ms: 33.0, level: 1.5, enabled: true, manual: Some((0.4, 0.6)) }];
+    p.mouse = vec![MouseSample {
+        t_ms: 0.0,
+        x: 0.2,
+        y: 0.3,
+    }];
+    p.clicks = vec![Click {
+        t_ms: 10.0,
+        x: 0.2,
+        y: 0.3,
+        button: 1,
+    }];
+    p.zooms = vec![ZoomSegment {
+        start_ms: 0.0,
+        end_ms: 33.0,
+        level: 1.5,
+        enabled: true,
+        manual: Some((0.4, 0.6)),
+    }];
     p.settings.padding = 0.12;
     p.trim_end = 33.0;
     p

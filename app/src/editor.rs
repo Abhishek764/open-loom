@@ -1,11 +1,11 @@
 //! The editor: live preview, settings panels, timeline with trim and zoom segments, export.
 
 use crate::export::{self, Format, Quality};
-use openloom_core::motion::{self, MotionPreset, MotionTrack, SpringParams};
-use openloom_core::project::{auto_zooms, Background, ClickEffect, Project, ZoomSegment};
 use crate::render::{self, FrameCache, GRADIENTS, RATIOS, SOLIDS};
 use crate::theme::*;
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use openloom_core::motion::{self, MotionPreset, MotionTrack, SpringParams};
+use openloom_core::project::{auto_zooms, Background, ClickEffect, Project, ZoomSegment};
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,7 +137,11 @@ impl Editor {
         // Top bar
         egui::TopBottomPanel::top("ed-top")
             .exact_height(50.0)
-            .frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
+            .frame(
+                egui::Frame::default()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui.button("+ New Recording").clicked() {
@@ -168,14 +172,25 @@ impl Editor {
         egui::SidePanel::right("ed-side")
             .exact_width(330.0)
             .resizable(false)
-            .frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 12)))
+            .frame(
+                egui::Frame::default()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
             .show(ctx, |ui| {
                 if self.selected.is_some() {
                     self.zoom_panel(ui);
                 } else {
                     ui.horizontal(|ui| {
-                        for (t, label) in [(Tab::Background, "Background"), (Tab::Cursor, "Cursor"), (Tab::Animations, "Animations")] {
-                            if ui.selectable_label(self.tab == t, RichText::new(label).size(14.0)).clicked() {
+                        for (t, label) in [
+                            (Tab::Background, "Background"),
+                            (Tab::Cursor, "Cursor"),
+                            (Tab::Animations, "Animations"),
+                        ] {
+                            if ui
+                                .selectable_label(self.tab == t, RichText::new(label).size(14.0))
+                                .clicked()
+                            {
                                 self.tab = t;
                             }
                         }
@@ -192,7 +207,11 @@ impl Editor {
         // Timeline
         egui::TopBottomPanel::bottom("ed-timeline")
             .exact_height(214.0)
-            .frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8)))
+            .frame(
+                egui::Frame::default()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(14, 8)),
+            )
             .show(ctx, |ui| self.timeline(ui));
 
         // Preview
@@ -239,11 +258,27 @@ impl Editor {
         }
         let resp = ui.allocate_rect(rect, Sense::click());
         if let Some(t) = &self.tex {
-            ui.painter().image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(
+                t.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
         if self.manual_pick {
-            ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0_f32, ZOOM), StrokeKind::Outside);
-            ui.painter().text(rect.center_top() + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Click the spot to zoom into", FontId::proportional(15.0), Color32::WHITE);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(4),
+                Stroke::new(2.0_f32, ZOOM),
+                StrokeKind::Outside,
+            );
+            ui.painter().text(
+                rect.center_top() + vec2(0.0, 18.0),
+                Align2::CENTER_CENTER,
+                "Click the spot to zoom into",
+                FontId::proportional(15.0),
+                Color32::WHITE,
+            );
             if resp.clicked() {
                 if let (Some(pos), Some(i)) = (resp.interact_pointer_pos(), self.selected) {
                     // Map the click back through layout and current camera to the recording.
@@ -278,11 +313,21 @@ impl Editor {
         section(ui, "Background");
         ui.label(RichText::new("Gradient").color(MUTED));
         let cur = s.background;
-        if let Some(i) = swatches(ui, GRADIENTS.len(), |i| GRADIENTS[i].1, |i| cur == Background::Gradient(i)) {
+        if let Some(i) = swatches(
+            ui,
+            GRADIENTS.len(),
+            |i| GRADIENTS[i].1,
+            |i| cur == Background::Gradient(i),
+        ) {
             s.background = Background::Gradient(i);
         }
         ui.label(RichText::new("Color").color(MUTED));
-        if let Some(i) = swatches(ui, SOLIDS.len(), |i| [SOLIDS[i], SOLIDS[i]], |i| cur == Background::Solid(i)) {
+        if let Some(i) = swatches(
+            ui,
+            SOLIDS.len(),
+            |i| [SOLIDS[i], SOLIDS[i]],
+            |i| cur == Background::Solid(i),
+        ) {
             s.background = Background::Solid(i);
         }
         section(ui, "Style");
@@ -371,11 +416,18 @@ impl Editor {
             });
             section(ui, "Zoom Type");
             ui.horizontal(|ui| {
-                if ui.selectable_label(z.manual.is_none(), "Auto").on_hover_text("Follows the cursor").clicked() {
+                if ui
+                    .selectable_label(z.manual.is_none(), "Auto")
+                    .on_hover_text("Follows the cursor")
+                    .clicked()
+                {
                     z.manual = None;
                     self.manual_pick = false;
                 }
-                if ui.selectable_label(z.manual.is_some() || self.manual_pick, "Manual Zoom").clicked() {
+                if ui
+                    .selectable_label(z.manual.is_some() || self.manual_pick, "Manual Zoom")
+                    .clicked()
+                {
                     self.manual_pick = true;
                     self.t = (z.start_ms + z.end_ms) / 2.0;
                 }
@@ -420,14 +472,25 @@ impl Editor {
             if ui.button("⏮").on_hover_text("Rewind").clicked() {
                 self.t = self.project.trim_start;
             }
-            if ui.button(if self.playing { "⏸" } else { "▶" }).on_hover_text("Play / Pause (Space)").clicked() {
+            if ui
+                .button(if self.playing { "⏸" } else { "▶" })
+                .on_hover_text("Play / Pause (Space)")
+                .clicked()
+            {
                 self.toggle_play();
             }
             if ui.button("⏭").on_hover_text("Fast forward").clicked() {
                 self.t = self.project.trim_end;
                 self.playing = false;
             }
-            ui.label(RichText::new(format!("{} / {}", fmt_time(self.t - self.project.trim_start), fmt_time(self.project.trim_end - self.project.trim_start))).monospace());
+            ui.label(
+                RichText::new(format!(
+                    "{} / {}",
+                    fmt_time(self.t - self.project.trim_start),
+                    fmt_time(self.project.trim_end - self.project.trim_start)
+                ))
+                .monospace(),
+            );
             ui.separator();
             if ui.button("+ Add Zoom").clicked() {
                 self.add_zoom_at(self.t);
@@ -463,53 +526,110 @@ impl Editor {
             let p = ui.painter_at(area);
 
             // ruler
-            let step = [0.5f32, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|s| s * pps >= 70.0).unwrap_or(120.0);
+            let step = [0.5f32, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]
+                .into_iter()
+                .find(|s| s * pps >= 70.0)
+                .unwrap_or(120.0);
             let mut s = 0.0f32;
             while (s as f64) * 1000.0 <= dur {
                 let x = to_x(s as f64 * 1000.0);
-                p.line_segment([Pos2::new(x, ruler.max.y - 6.0), Pos2::new(x, ruler.max.y)], Stroke::new(1.0_f32, MUTED));
-                p.text(Pos2::new(x + 3.0, ruler.min.y + 2.0), Align2::LEFT_TOP, fmt_time(s as f64 * 1000.0), FontId::monospace(10.0), MUTED);
+                p.line_segment(
+                    [Pos2::new(x, ruler.max.y - 6.0), Pos2::new(x, ruler.max.y)],
+                    Stroke::new(1.0_f32, MUTED),
+                );
+                p.text(
+                    Pos2::new(x + 3.0, ruler.min.y + 2.0),
+                    Align2::LEFT_TOP,
+                    fmt_time(s as f64 * 1000.0),
+                    FontId::monospace(10.0),
+                    MUTED,
+                );
                 s += step;
             }
 
             // video clip with trim handles
             let ts = to_x(self.project.trim_start);
             let te = to_x(self.project.trim_end);
-            p.rect_filled(Rect::from_min_max(Pos2::new(to_x(0.0), video.min.y), Pos2::new(to_x(dur), video.max.y)), CornerRadius::same(8), Color32::from_rgb(0x24, 0x29, 0x38));
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(to_x(0.0), video.min.y), Pos2::new(to_x(dur), video.max.y)),
+                CornerRadius::same(8),
+                Color32::from_rgb(0x24, 0x29, 0x38),
+            );
             let clip = Rect::from_min_max(Pos2::new(ts, video.min.y), Pos2::new(te, video.max.y));
             p.rect_filled(clip, CornerRadius::same(8), Color32::from_rgb(0x1E, 0x3F, 0x99));
-            p.rect_stroke(clip, CornerRadius::same(8), Stroke::new(1.5_f32, ACCENT_2), StrokeKind::Inside);
-            p.text(clip.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, format!("Clip  {}", fmt_time(self.project.trim_end - self.project.trim_start)), FontId::proportional(13.0), TEXT);
+            p.rect_stroke(
+                clip,
+                CornerRadius::same(8),
+                Stroke::new(1.5_f32, ACCENT_2),
+                StrokeKind::Inside,
+            );
+            p.text(
+                clip.left_center() + vec2(14.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("Clip  {}", fmt_time(self.project.trim_end - self.project.trim_start)),
+                FontId::proportional(13.0),
+                TEXT,
+            );
             for c in &self.project.clicks {
                 let x = to_x(c.t_ms);
                 p.circle_filled(Pos2::new(x, video.max.y - 8.0), 2.5, Color32::from_white_alpha(170));
             }
             for x in [ts, te] {
-                p.rect_filled(Rect::from_center_size(Pos2::new(x, video.center().y), vec2(8.0, video.height() - 8.0)), CornerRadius::same(3), TEXT);
+                p.rect_filled(
+                    Rect::from_center_size(Pos2::new(x, video.center().y), vec2(8.0, video.height() - 8.0)),
+                    CornerRadius::same(3),
+                    TEXT,
+                );
             }
 
             // zoom track
             p.rect_filled(zoom, CornerRadius::same(8), Color32::from_rgb(0x20, 0x22, 0x28));
             if self.project.zooms.is_empty() {
-                p.text(zoom.center(), Align2::CENTER_CENTER, "Click here to add zoom", FontId::proportional(13.0), MUTED);
+                p.text(
+                    zoom.center(),
+                    Align2::CENTER_CENTER,
+                    "Click here to add zoom",
+                    FontId::proportional(13.0),
+                    MUTED,
+                );
             }
             for (i, z) in self.project.zooms.iter().enumerate() {
-                let r = Rect::from_min_max(Pos2::new(to_x(z.start_ms), zoom.min.y + 3.0), Pos2::new(to_x(z.end_ms), zoom.max.y - 3.0));
+                let r = Rect::from_min_max(
+                    Pos2::new(to_x(z.start_ms), zoom.min.y + 3.0),
+                    Pos2::new(to_x(z.end_ms), zoom.max.y - 3.0),
+                );
                 let sel = self.selected == Some(i);
-                let fill = if z.enabled { ZOOM.gamma_multiply(if sel { 1.0 } else { 0.75 }) } else { WIDGET };
+                let fill = if z.enabled {
+                    ZOOM.gamma_multiply(if sel { 1.0 } else { 0.75 })
+                } else {
+                    WIDGET
+                };
                 p.rect_filled(r, CornerRadius::same(6), fill);
                 if sel {
                     p.rect_stroke(r, CornerRadius::same(6), Stroke::new(2.0_f32, TEXT), StrokeKind::Inside);
                 }
-                let label = format!("🔍 {:.1}× {}", z.level, if z.manual.is_some() { "Manual" } else { "Auto" });
+                let label = format!(
+                    "🔍 {:.1}× {}",
+                    z.level,
+                    if z.manual.is_some() { "Manual" } else { "Auto" }
+                );
                 if r.width() > 70.0 {
-                    p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(12.0), Color32::WHITE);
+                    p.text(
+                        r.left_center() + vec2(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(12.0),
+                        Color32::WHITE,
+                    );
                 }
             }
 
             // playhead
             let px = to_x(self.t);
-            p.line_segment([Pos2::new(px, area.min.y), Pos2::new(px, area.max.y)], Stroke::new(2.0_f32, Color32::WHITE));
+            p.line_segment(
+                [Pos2::new(px, area.min.y), Pos2::new(px, area.max.y)],
+                Stroke::new(2.0_f32, Color32::WHITE),
+            );
             p.circle_filled(Pos2::new(px, area.min.y + 4.0), 5.0, Color32::WHITE);
 
             // interaction
@@ -522,7 +642,11 @@ impl Editor {
                     } else if video.contains(pos) && (pos.x - te).abs() < 8.0 {
                         self.drag = Drag::TrimEnd;
                     } else if zoom.contains(pos) {
-                        let hit = self.project.zooms.iter().position(|z| pos.x >= to_x(z.start_ms) - 5.0 && pos.x <= to_x(z.end_ms) + 5.0);
+                        let hit = self
+                            .project
+                            .zooms
+                            .iter()
+                            .position(|z| pos.x >= to_x(z.start_ms) - 5.0 && pos.x <= to_x(z.end_ms) + 5.0);
                         match hit {
                             Some(i) => {
                                 let z = &self.project.zooms[i];
@@ -584,7 +708,9 @@ impl Editor {
             }
             if resp.drag_stopped() {
                 if matches!(self.drag, Drag::ZoomMove(..) | Drag::ZoomStart(_) | Drag::ZoomEnd(_)) {
-                    let sel = self.selected.and_then(|i| self.project.zooms.get(i).map(|z| z.start_ms));
+                    let sel = self
+                        .selected
+                        .and_then(|i| self.project.zooms.get(i).map(|z| z.start_ms));
                     self.project.zooms.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
                     if let Some(st) = sel {
                         self.selected = self.project.zooms.iter().position(|z| z.start_ms == st);
@@ -593,7 +719,10 @@ impl Editor {
                 self.drag = Drag::None;
             }
             if self.playing {
-                ui.scroll_to_rect(Rect::from_center_size(Pos2::new(px, area.center().y), vec2(60.0, 10.0)), None);
+                ui.scroll_to_rect(
+                    Rect::from_center_size(Pos2::new(px, area.center().y), vec2(60.0, 10.0)),
+                    None,
+                );
             }
         });
     }
@@ -602,14 +731,33 @@ impl Editor {
         let dur = self.project.duration();
         let start = t.clamp(0.0, (dur - 1000.0).max(0.0));
         let mut end = (start + 3000.0).min(dur);
-        if let Some(next) = self.project.zooms.iter().filter(|z| z.start_ms > start).map(|z| z.start_ms).reduce(f64::min) {
+        if let Some(next) = self
+            .project
+            .zooms
+            .iter()
+            .filter(|z| z.start_ms > start)
+            .map(|z| z.start_ms)
+            .reduce(f64::min)
+        {
             end = end.min(next - 50.0);
         }
-        if self.project.zooms.iter().any(|z| start >= z.start_ms && start < z.end_ms) || end - start < 300.0 {
+        if self
+            .project
+            .zooms
+            .iter()
+            .any(|z| start >= z.start_ms && start < z.end_ms)
+            || end - start < 300.0
+        {
             self.message = Some("The current area does not support adding zoom.".into());
             return;
         }
-        self.project.zooms.push(ZoomSegment { start_ms: start, end_ms: end, level: 2.0, enabled: true, manual: None });
+        self.project.zooms.push(ZoomSegment {
+            start_ms: start,
+            end_ms: end,
+            level: 2.0,
+            enabled: true,
+            manual: None,
+        });
         self.project.zooms.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
         self.selected = self.project.zooms.iter().position(|z| z.start_ms == start);
     }
@@ -640,48 +788,58 @@ impl Editor {
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
                 .fixed_size(vec2(400.0, 300.0))
                 .show(ctx, |ui| {
-                    egui::Grid::new("exp").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
-                        ui.label("Format");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut d.format, Format::Mp4, "MP4");
-                            ui.selectable_value(&mut d.format, Format::Gif, "GIF");
-                        });
-                        ui.end_row();
-                        ui.label("Resolution");
-                        egui::ComboBox::from_id_salt("res").selected_text(export::RESOLUTIONS[d.resolution].0).show_ui(ui, |ui| {
-                            for (i, r) in export::RESOLUTIONS.iter().enumerate() {
-                                ui.selectable_value(&mut d.resolution, i, r.0);
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Frame Rate");
-                        egui::ComboBox::from_id_salt("fps").selected_text(format!("{} fps", d.fps)).show_ui(ui, |ui| {
-                            for f in export::FPS {
-                                ui.selectable_value(&mut d.fps, *f, format!("{f} fps"));
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("Quality");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut d.quality, Quality::High, "High");
-                            ui.selectable_value(&mut d.quality, Quality::Medium, "Medium");
-                            ui.selectable_value(&mut d.quality, Quality::Low, "Low");
-                        });
-                        ui.end_row();
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut d.name);
-                        ui.end_row();
-                        ui.label("Save to");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(d.folder.display().to_string()).color(MUTED)).truncate());
-                            if ui.button("…").clicked() {
-                                if let Some(f) = rfd::FileDialog::new().set_directory(&d.folder).pick_folder() {
-                                    d.folder = f;
+                    egui::Grid::new("exp")
+                        .num_columns(2)
+                        .spacing(vec2(14.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.label("Format");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut d.format, Format::Mp4, "MP4");
+                                ui.selectable_value(&mut d.format, Format::Gif, "GIF");
+                            });
+                            ui.end_row();
+                            ui.label("Resolution");
+                            egui::ComboBox::from_id_salt("res")
+                                .selected_text(export::RESOLUTIONS[d.resolution].0)
+                                .show_ui(ui, |ui| {
+                                    for (i, r) in export::RESOLUTIONS.iter().enumerate() {
+                                        ui.selectable_value(&mut d.resolution, i, r.0);
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Frame Rate");
+                            egui::ComboBox::from_id_salt("fps")
+                                .selected_text(format!("{} fps", d.fps))
+                                .show_ui(ui, |ui| {
+                                    for f in export::FPS {
+                                        ui.selectable_value(&mut d.fps, *f, format!("{f} fps"));
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Quality");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut d.quality, Quality::High, "High");
+                                ui.selectable_value(&mut d.quality, Quality::Medium, "Medium");
+                                ui.selectable_value(&mut d.quality, Quality::Low, "Low");
+                            });
+                            ui.end_row();
+                            ui.label("Name");
+                            ui.text_edit_singleline(&mut d.name);
+                            ui.end_row();
+                            ui.label("Save to");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(d.folder.display().to_string()).color(MUTED))
+                                        .truncate(),
+                                );
+                                if ui.button("…").clicked() {
+                                    if let Some(f) = rfd::FileDialog::new().set_directory(&d.folder).pick_folder() {
+                                        d.folder = f;
+                                    }
                                 }
-                            }
+                            });
+                            ui.end_row();
                         });
-                        ui.end_row();
-                    });
                     let opts = export::Options {
                         format: d.format,
                         resolution: d.resolution,
@@ -689,7 +847,11 @@ impl Editor {
                         quality: d.quality,
                         path: d.folder.join(format!(
                             "{}.{}",
-                            if d.name.trim().is_empty() { "video" } else { d.name.trim() },
+                            if d.name.trim().is_empty() {
+                                "video"
+                            } else {
+                                d.name.trim()
+                            },
                             if d.format == Format::Mp4 { "mp4" } else { "gif" }
                         )),
                     };
@@ -697,7 +859,10 @@ impl Editor {
                     ui.label(RichText::new(format!("Output size {w}×{h}")).color(MUTED));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Export").color(Color32::WHITE)).fill(ACCENT)).clicked() {
+                        if ui
+                            .add(egui::Button::new(RichText::new("Export").color(Color32::WHITE)).fill(ACCENT))
+                            .clicked()
+                        {
                             start = Some(opts.clone());
                         }
                         if ui.button("Cancel").clicked() {
@@ -726,35 +891,37 @@ impl Editor {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    match &result {
-                        None => {
-                            ui.label("Exporting your video…");
-                            ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).show_percentage().desired_width(300.0));
-                            if ui.button("Cancel").clicked() {
-                                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                .show(ctx, |ui| match &result {
+                    None => {
+                        ui.label("Exporting your video…");
+                        ui.add(
+                            egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                                .show_percentage()
+                                .desired_width(300.0),
+                        );
+                        if ui.button("Cancel").clicked() {
+                            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    Some(Ok(path)) => {
+                        ui.label(RichText::new("Export completed").strong());
+                        ui.label(RichText::new(path.display().to_string()).color(MUTED));
+                        ui.horizontal(|ui| {
+                            if ui.button("Open in folder").clicked() {
+                                if let Some(dir) = path.parent() {
+                                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                                }
                             }
-                        }
-                        Some(Ok(path)) => {
-                            ui.label(RichText::new("Export completed").strong());
-                            ui.label(RichText::new(path.display().to_string()).color(MUTED));
-                            ui.horizontal(|ui| {
-                                if ui.button("Open in folder").clicked() {
-                                    if let Some(dir) = path.parent() {
-                                        let _ = std::process::Command::new("explorer").arg(dir).spawn();
-                                    }
-                                }
-                                if ui.button("Done").clicked() {
-                                    finished = Some(());
-                                }
-                            });
-                        }
-                        Some(Err(e)) => {
-                            ui.label(RichText::new("Export failed").strong().color(REC));
-                            ui.label(e.as_str());
-                            if ui.button("Close").clicked() {
+                            if ui.button("Done").clicked() {
                                 finished = Some(());
                             }
+                        });
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new("Export failed").strong().color(REC));
+                        ui.label(e.as_str());
+                        if ui.button("Close").clicked() {
+                            finished = Some(());
                         }
                     }
                 });
@@ -817,7 +984,15 @@ fn swatches(
             p.rect_filled(r, CornerRadius::same(8), ca);
             let tri = vec![r.right_top(), r.right_bottom(), r.left_bottom()];
             p.add(egui::Shape::convex_polygon(tri, cb.gamma_multiply(0.85), Stroke::NONE));
-            p.rect_stroke(r, CornerRadius::same(8), Stroke::new(if is_sel(i) { 2.5_f32 } else { 1.0 }, if is_sel(i) { TEXT } else { WIDGET }), StrokeKind::Inside);
+            p.rect_stroke(
+                r,
+                CornerRadius::same(8),
+                Stroke::new(
+                    if is_sel(i) { 2.5_f32 } else { 1.0 },
+                    if is_sel(i) { TEXT } else { WIDGET },
+                ),
+                StrokeKind::Inside,
+            );
             if resp.clicked() {
                 picked = Some(i);
             }

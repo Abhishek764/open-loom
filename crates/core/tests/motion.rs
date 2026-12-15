@@ -10,7 +10,12 @@ fn project_with_mouse(samples: &[(f64, f32, f32)]) -> Project {
 
 #[test]
 fn smoothed_cursor_lags_behind_a_jump_then_arrives() {
-    let mut p = project_with_mouse(&[(0.0, 0.1, 0.1), (1000.0, 0.1, 0.1), (1001.0, 0.9, 0.9), (3000.0, 0.9, 0.9)]);
+    let mut p = project_with_mouse(&[
+        (0.0, 0.1, 0.1),
+        (1000.0, 0.1, 0.1),
+        (1001.0, 0.9, 0.9),
+        (3000.0, 0.9, 0.9),
+    ]);
     p.settings.cursor_motion = MotionPreset::Smooth;
     let m = motion::compute(&p);
     let (x_soon, _) = m.cursor_at(1050.0);
@@ -21,7 +26,12 @@ fn smoothed_cursor_lags_behind_a_jump_then_arrives() {
 
 #[test]
 fn unsmoothed_cursor_follows_the_mouse_exactly() {
-    let mut p = project_with_mouse(&[(0.0, 0.1, 0.1), (1000.0, 0.1, 0.1), (1001.0, 0.9, 0.9), (2000.0, 0.9, 0.9)]);
+    let mut p = project_with_mouse(&[
+        (0.0, 0.1, 0.1),
+        (1000.0, 0.1, 0.1),
+        (1001.0, 0.9, 0.9),
+        (2000.0, 0.9, 0.9),
+    ]);
     p.settings.smooth_cursor = false;
     let m = motion::compute(&p);
     let (x, _) = m.cursor_at(1050.0);
@@ -31,17 +41,33 @@ fn unsmoothed_cursor_follows_the_mouse_exactly() {
 #[test]
 fn camera_zooms_in_during_a_segment_and_back_out_after() {
     let mut p = project_with_mouse(&[(0.0, 0.5, 0.5), (6000.0, 0.5, 0.5)]);
-    p.zooms = vec![ZoomSegment { start_ms: 1000.0, end_ms: 3000.0, level: 2.0, enabled: true, manual: None }];
+    p.zooms = vec![ZoomSegment {
+        start_ms: 1000.0,
+        end_ms: 3000.0,
+        level: 2.0,
+        enabled: true,
+        manual: None,
+    }];
     let m = motion::compute(&p);
     assert!((m.camera_at(500.0).scale - 1.0).abs() < 1e-3);
-    assert!((m.camera_at(2900.0).scale - 2.0).abs() < 0.05, "scale = {}", m.camera_at(2900.0).scale);
+    assert!(
+        (m.camera_at(2900.0).scale - 2.0).abs() < 0.05,
+        "scale = {}",
+        m.camera_at(2900.0).scale
+    );
     assert!((m.camera_at(5900.0).scale - 1.0).abs() < 0.05);
 }
 
 #[test]
 fn disabled_zoom_segments_are_ignored() {
     let mut p = project_with_mouse(&[(0.0, 0.5, 0.5), (4000.0, 0.5, 0.5)]);
-    p.zooms = vec![ZoomSegment { start_ms: 0.0, end_ms: 4000.0, level: 3.0, enabled: false, manual: None }];
+    p.zooms = vec![ZoomSegment {
+        start_ms: 0.0,
+        end_ms: 4000.0,
+        level: 3.0,
+        enabled: false,
+        manual: None,
+    }];
     let m = motion::compute(&p);
     assert!((m.camera_at(3000.0).scale - 1.0).abs() < 1e-3);
 }
@@ -50,7 +76,13 @@ fn disabled_zoom_segments_are_ignored() {
 fn zoomed_view_never_leaves_the_frame() {
     // Cursor parked in the top-left corner while zoomed 2x: view centre must stop at 0.25.
     let mut p = project_with_mouse(&[(0.0, 0.0, 0.0), (5000.0, 0.0, 0.0)]);
-    p.zooms = vec![ZoomSegment { start_ms: 0.0, end_ms: 5000.0, level: 2.0, enabled: true, manual: None }];
+    p.zooms = vec![ZoomSegment {
+        start_ms: 0.0,
+        end_ms: 5000.0,
+        level: 2.0,
+        enabled: true,
+        manual: None,
+    }];
     let m = motion::compute(&p);
     let c = m.camera_at(4500.0);
     assert!((c.cx - 0.25).abs() < 0.01 && (c.cy - 0.25).abs() < 0.01, "{c:?}");
@@ -59,14 +91,25 @@ fn zoomed_view_never_leaves_the_frame() {
 #[test]
 fn manual_zoom_holds_its_point() {
     let mut p = project_with_mouse(&[(0.0, 0.1, 0.1), (4000.0, 0.9, 0.9)]);
-    p.zooms = vec![ZoomSegment { start_ms: 0.0, end_ms: 4000.0, level: 2.0, enabled: true, manual: Some((0.6, 0.4)) }];
+    p.zooms = vec![ZoomSegment {
+        start_ms: 0.0,
+        end_ms: 4000.0,
+        level: 2.0,
+        enabled: true,
+        manual: Some((0.6, 0.4)),
+    }];
     let m = motion::compute(&p);
     let c = m.camera_at(3500.0);
     assert!((c.cx - 0.6).abs() < 0.01 && (c.cy - 0.4).abs() < 0.01, "{c:?}");
 }
 
 fn click(t_ms: f64) -> Click {
-    Click { t_ms, x: 0.5, y: 0.5, button: 0 }
+    Click {
+        t_ms,
+        x: 0.5,
+        y: 0.5,
+        button: 0,
+    }
 }
 
 #[test]

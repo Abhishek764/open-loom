@@ -8,8 +8,8 @@ mod sample;
 mod theme;
 
 use capture::{Recorder, Target, WinInfo};
-use openloom_core::project;
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use openloom_core::project;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 use theme::*;
@@ -119,7 +119,7 @@ impl App {
     }
 
     /// Shrink the window into the small always-on-top recording bar (hidden from capture).
-    fn to_bar(&mut self, ctx: &egui::Context) {
+    fn enter_bar_mode(&mut self, ctx: &egui::Context) {
         if self.saved_geom.is_none() {
             self.save_geom(ctx);
         }
@@ -128,13 +128,16 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new((mon.x - size.x) / 2.0, 12.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(
+            (mon.x - size.x) / 2.0,
+            12.0,
+        )));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         self.pending_bar = true;
     }
 
     fn begin(&mut self, ctx: &egui::Context, target: Target) {
-        self.to_bar(ctx);
+        self.enter_bar_mode(ctx);
         self.screen = Screen::Countdown {
             target,
             until: Instant::now() + std::time::Duration::from_secs(self.countdown_s as u64),
@@ -156,7 +159,13 @@ impl App {
         };
         let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
         let tex = ctx.load_texture("area-still", img, egui::TextureOptions::LINEAR);
-        self.area = Some(AreaPick { tex, img_w: w, img_h: h, drag_from: None, sel: None });
+        self.area = Some(AreaPick {
+            tex,
+            img_w: w,
+            img_h: h,
+            drag_from: None,
+            sel: None,
+        });
         self.save_geom(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
@@ -166,7 +175,10 @@ impl App {
 
     fn stop_recording(&mut self, ctx: &egui::Context) {
         if let Some(rec) = self.recorder.take() {
-            let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let secs = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             let name = format!("Recording {secs}");
             let mut p = rec.finish(name.clone());
             let folder = project::projects_root().join(&name);
@@ -196,7 +208,10 @@ impl App {
                     ui.label(RichText::new(TITLE).size(20.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Open project…").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().set_directory(project::projects_root()).pick_folder() {
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_directory(project::projects_root())
+                                .pick_folder()
+                            {
                                 match project::Project::load(&dir) {
                                     Ok(p) => self.open_editor(p),
                                     Err(e) => self.toast(format!("Could not open: {e}")),
@@ -222,9 +237,13 @@ impl App {
                 let start_x = ui.max_rect().center().x - total / 2.0;
                 let top = ui.cursor().min.y;
                 let mut clicked = None;
-                for (i, (m, label)) in [(Mode::FullScreen, "Full Screen"), (Mode::Custom, "Custom"), (Mode::Window, "Window")]
-                    .into_iter()
-                    .enumerate()
+                for (i, (m, label)) in [
+                    (Mode::FullScreen, "Full Screen"),
+                    (Mode::Custom, "Custom"),
+                    (Mode::Window, "Window"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let r = Rect::from_min_size(Pos2::new(start_x + i as f32 * (tile.x + gap), top), tile);
                     let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click());
@@ -232,9 +251,25 @@ impl App {
                     let fill = if resp.hovered() { WIDGET } else { CARD };
                     let p = ui.painter();
                     p.rect_filled(r, CornerRadius::same(14), fill);
-                    p.rect_stroke(r, CornerRadius::same(14), Stroke::new(if sel { 2.0_f32 } else { 1.0 }, if sel { ACCENT } else { WIDGET }), StrokeKind::Inside);
-                    mode_icon(p, m, Rect::from_center_size(r.center() - vec2(0.0, 18.0), vec2(96.0, 64.0)), sel);
-                    p.text(r.center_bottom() - vec2(0.0, 28.0), Align2::CENTER_CENTER, label, FontId::proportional(17.0), TEXT);
+                    p.rect_stroke(
+                        r,
+                        CornerRadius::same(14),
+                        Stroke::new(if sel { 2.0_f32 } else { 1.0 }, if sel { ACCENT } else { WIDGET }),
+                        StrokeKind::Inside,
+                    );
+                    mode_icon(
+                        p,
+                        m,
+                        Rect::from_center_size(r.center() - vec2(0.0, 18.0), vec2(96.0, 64.0)),
+                        sel,
+                    );
+                    p.text(
+                        r.center_bottom() - vec2(0.0, 28.0),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(17.0),
+                        TEXT,
+                    );
                     if resp.clicked() {
                         self.mode = m;
                         clicked = Some(m);
@@ -276,12 +311,21 @@ impl App {
                             .fill(ACCENT)
                             .corner_radius(CornerRadius::same(24)),
                     );
-                    ui.painter().circle_filled(rec.rect.center() - vec2(26.0, 0.0), 7.0, REC);
-                    ui.painter().circle_stroke(rec.rect.center() - vec2(26.0, 0.0), 7.0, Stroke::new(1.5_f32, Color32::WHITE));
+                    ui.painter()
+                        .circle_filled(rec.rect.center() - vec2(26.0, 0.0), 7.0, REC);
+                    ui.painter().circle_stroke(
+                        rec.rect.center() - vec2(26.0, 0.0),
+                        7.0,
+                        Stroke::new(1.5_f32, Color32::WHITE),
+                    );
                     if rec.clicked() {
                         self.start_selected(ctx);
                     }
-                    ui.label(RichText::new("While recording: Ctrl+Alt+P pause / resume · Ctrl+Alt+S finish").color(MUTED).size(12.0));
+                    ui.label(
+                        RichText::new("While recording: Ctrl+Alt+P pause / resume · Ctrl+Alt+S finish")
+                            .color(MUTED)
+                            .size(12.0),
+                    );
                 });
 
                 ui.add_space(18.0);
@@ -290,16 +334,18 @@ impl App {
                     ui.label(RichText::new("Your recordings will appear here.").color(MUTED));
                 }
                 let mut open = None;
-                egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
-                    for (name, path, _) in self.recent.iter().take(12) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("▶").color(ACCENT_2));
-                            if ui.link(name).clicked() {
-                                open = Some(path.clone());
-                            }
-                        });
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(ui.available_height())
+                    .show(ui, |ui| {
+                        for (name, path, _) in self.recent.iter().take(12) {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("▶").color(ACCENT_2));
+                                if ui.link(name).clicked() {
+                                    open = Some(path.clone());
+                                }
+                            });
+                        }
+                    });
                 if let Some(path) = open {
                     match project::Project::load(&path) {
                         Ok(p) => self.open_editor(p),
@@ -324,7 +370,13 @@ impl App {
                         }
                         for w in &list {
                             let txt = format!("{}   ({}×{})", w.title, w.w, w.h);
-                            if ui.add_sized(vec2(430.0, 28.0), egui::Button::new(txt).wrap_mode(egui::TextWrapMode::Truncate)).clicked() {
+                            if ui
+                                .add_sized(
+                                    vec2(430.0, 28.0),
+                                    egui::Button::new(txt).wrap_mode(egui::TextWrapMode::Truncate),
+                                )
+                                .clicked()
+                            {
                                 pick = Some(w.hwnd);
                             }
                         }
@@ -351,7 +403,12 @@ impl App {
             let full = ui.max_rect();
             let resp = ui.allocate_rect(full, Sense::click_and_drag());
             let p = ui.painter();
-            p.image(a.tex.id(), full, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            p.image(
+                a.tex.id(),
+                full,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
             if resp.drag_started() {
                 a.drag_from = resp.interact_pointer_pos();
             }
@@ -378,10 +435,22 @@ impl App {
                     let kx = a.img_w as f32 / full.width();
                     let ky = a.img_h as f32 / full.height();
                     let (pw, ph) = ((s.width() * kx) as i32, (s.height() * ky) as i32);
-                    p.text(s.left_top() - vec2(0.0, 6.0), Align2::LEFT_BOTTOM, format!("{pw} × {ph}"), FontId::proportional(14.0), Color32::WHITE);
+                    p.text(
+                        s.left_top() - vec2(0.0, 6.0),
+                        Align2::LEFT_BOTTOM,
+                        format!("{pw} × {ph}"),
+                        FontId::proportional(14.0),
+                        Color32::WHITE,
+                    );
                     if s.width() > 40.0 && s.height() > 30.0 && a.drag_from.is_none() {
-                        let br = Rect::from_min_size(Pos2::new(s.max.x - 230.0, (s.max.y + 8.0).min(full.max.y - 40.0)), vec2(230.0, 34.0));
-                        let ui_btn = ui.put(br, egui::Button::new(RichText::new("Start recording").color(Color32::WHITE)).fill(ACCENT));
+                        let br = Rect::from_min_size(
+                            Pos2::new(s.max.x - 230.0, (s.max.y + 8.0).min(full.max.y - 40.0)),
+                            vec2(230.0, 34.0),
+                        );
+                        let ui_btn = ui.put(
+                            br,
+                            egui::Button::new(RichText::new("Start recording").color(Color32::WHITE)).fill(ACCENT),
+                        );
                         if ui_btn.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             go = Some(Target::Region {
                                 x: ((s.min.x - full.min.x) * kx) as i32,
@@ -394,7 +463,13 @@ impl App {
                 }
                 None => {
                     p.rect_filled(full, CornerRadius::ZERO, dim);
-                    p.text(full.center(), Align2::CENTER_CENTER, "Drag to select the area to record  ·  Esc to cancel", FontId::proportional(22.0), Color32::WHITE);
+                    p.text(
+                        full.center(),
+                        Align2::CENTER_CENTER,
+                        "Drag to select the area to record  ·  Esc to cancel",
+                        FontId::proportional(22.0),
+                        Color32::WHITE,
+                    );
                 }
             }
             if resp.secondary_clicked() {
@@ -420,11 +495,19 @@ impl App {
             _ => None,
         };
         egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(PANEL).inner_margin(egui::Margin::symmetric(12, 8)))
+            .frame(
+                egui::Frame::default()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if let Some(left) = counting {
-                        ui.label(RichText::new(format!("Recording starts in {}", left.as_secs() + 1)).size(16.0).strong());
+                        ui.label(
+                            RichText::new(format!("Recording starts in {}", left.as_secs() + 1))
+                                .size(16.0)
+                                .strong(),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Cancel").clicked() {
                                 cancel = true;
@@ -432,20 +515,38 @@ impl App {
                         });
                         return;
                     }
-                    let Some(rec) = self.recorder.as_ref() else { return };
+                    let Some(rec) = self.recorder.as_ref() else {
+                        return;
+                    };
                     let paused = rec.is_paused();
                     let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     let blink = (ctx.input(|i| i.time) * 2.0) as i64 % 2 == 0;
-                    ui.painter().circle_filled(r.center(), 6.0, if paused || blink { REC } else { REC.gamma_multiply(0.4) });
+                    ui.painter().circle_filled(
+                        r.center(),
+                        6.0,
+                        if paused || blink { REC } else { REC.gamma_multiply(0.4) },
+                    );
                     let ms = rec.elapsed_ms() as u64;
-                    ui.label(RichText::new(format!("{:02}:{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60)).monospace().size(16.0));
+                    ui.label(
+                        RichText::new(format!(
+                            "{:02}:{:02}:{:02}",
+                            ms / 3_600_000,
+                            ms / 60_000 % 60,
+                            ms / 1000 % 60
+                        ))
+                        .monospace()
+                        .size(16.0),
+                    );
                     if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
                         rec.set_paused(!paused);
                     }
                     if ui.button("Restart").clicked() {
                         restart = true;
                     }
-                    if ui.add(egui::Button::new(RichText::new("■ Stop").color(Color32::WHITE)).fill(REC)).clicked() {
+                    if ui
+                        .add(egui::Button::new(RichText::new("■ Stop").color(Color32::WHITE)).fill(REC))
+                        .clicked()
+                    {
                         stop = true;
                     }
                 });
@@ -525,9 +626,13 @@ impl eframe::App for App {
                 egui::Area::new(egui::Id::new("toast"))
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
-                        egui::Frame::default().fill(WIDGET).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-                            ui.label(msg.as_str());
-                        });
+                        egui::Frame::default()
+                            .fill(WIDGET)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .show(ui, |ui| {
+                                ui.label(msg.as_str());
+                            });
                     });
             } else {
                 self.toast = None;
@@ -567,7 +672,8 @@ fn logo(p: &egui::Painter, c: Pos2, r: f32) {
 
 fn source_chip(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(RichText::new(label).color(MUTED));
-    ui.add_enabled(false, egui::Button::new(value)).on_disabled_hover_text("Not in this version yet.");
+    ui.add_enabled(false, egui::Button::new(value))
+        .on_disabled_hover_text("Not in this version yet.");
 }
 
 fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
@@ -577,9 +683,23 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
         Mode::FullScreen => {
             let s = Rect::from_min_size(r.min, vec2(r.width(), r.height() - 12.0));
             p.rect_stroke(s, CornerRadius::same(6), st, StrokeKind::Inside);
-            p.line_segment([Pos2::new(r.center().x, s.max.y), Pos2::new(r.center().x, r.max.y - 2.0)], st);
-            p.line_segment([Pos2::new(r.center().x - 18.0, r.max.y - 1.0), Pos2::new(r.center().x + 18.0, r.max.y - 1.0)], st);
-            for (a, b) in [(s.left_top(), vec2(1.0, 1.0)), (s.right_top(), vec2(-1.0, 1.0)), (s.left_bottom(), vec2(1.0, -1.0)), (s.right_bottom(), vec2(-1.0, -1.0))] {
+            p.line_segment(
+                [Pos2::new(r.center().x, s.max.y), Pos2::new(r.center().x, r.max.y - 2.0)],
+                st,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(r.center().x - 18.0, r.max.y - 1.0),
+                    Pos2::new(r.center().x + 18.0, r.max.y - 1.0),
+                ],
+                st,
+            );
+            for (a, b) in [
+                (s.left_top(), vec2(1.0, 1.0)),
+                (s.right_top(), vec2(-1.0, 1.0)),
+                (s.left_bottom(), vec2(1.0, -1.0)),
+                (s.right_bottom(), vec2(-1.0, -1.0)),
+            ] {
                 let o = a + b * 10.0;
                 p.line_segment([o, o + vec2(b.x * 10.0, 0.0)], Stroke::new(2.0_f32, c));
                 p.line_segment([o, o + vec2(0.0, b.y * 10.0)], Stroke::new(2.0_f32, c));
@@ -588,7 +708,12 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
         Mode::Custom => {
             let s = r.shrink(4.0);
             let dash = 8.0;
-            let edges = [(s.left_top(), s.right_top()), (s.right_top(), s.right_bottom()), (s.right_bottom(), s.left_bottom()), (s.left_bottom(), s.left_top())];
+            let edges = [
+                (s.left_top(), s.right_top()),
+                (s.right_top(), s.right_bottom()),
+                (s.right_bottom(), s.left_bottom()),
+                (s.left_bottom(), s.left_top()),
+            ];
             for (a, b) in edges {
                 let len = (b - a).length();
                 let dir = (b - a) / len;
@@ -602,7 +727,10 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
         }
         Mode::Window => {
             p.rect_stroke(r, CornerRadius::same(6), st, StrokeKind::Inside);
-            p.line_segment([Pos2::new(r.min.x, r.min.y + 14.0), Pos2::new(r.max.x, r.min.y + 14.0)], st);
+            p.line_segment(
+                [Pos2::new(r.min.x, r.min.y + 14.0), Pos2::new(r.max.x, r.min.y + 14.0)],
+                st,
+            );
             for i in 0..3 {
                 p.circle_filled(Pos2::new(r.min.x + 10.0 + i as f32 * 9.0, r.min.y + 7.5), 2.5, c);
             }
@@ -619,9 +747,17 @@ fn main() -> eframe::Result<()> {
         );
     }
     let args: Vec<String> = std::env::args().collect();
-    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    let shot = args
+        .iter()
+        .position(|a| a == "--screenshot")
+        .and_then(|i| args.get(i + 1))
+        .map(PathBuf::from);
     let open_sample = args.iter().any(|a| a == "--open-sample");
-    let seek_ms = args.iter().position(|a| a == "--seek").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
+    let seek_ms = args
+        .iter()
+        .position(|a| a == "--seek")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse::<f64>().ok());
 
     // Developer check: record the screen for 2 s without a window, save, and report.
     if args.iter().any(|a| a == "--selftest-export") {
@@ -632,14 +768,29 @@ fn main() -> eframe::Result<()> {
             p.trim_end = 3000.0;
             let job = export::start(
                 p,
-                export::Options { format: fmt, resolution: 3, fps: 15, quality: export::Quality::Medium, path: dir.join(format!("t.{ext}")) },
+                export::Options {
+                    format: fmt,
+                    resolution: 3,
+                    fps: 15,
+                    quality: export::Quality::Medium,
+                    path: dir.join(format!("t.{ext}")),
+                },
             );
             let t0 = Instant::now();
             loop {
                 let r = job.status.lock().ok().and_then(|s| s.result.clone());
                 if let Some(r) = r {
-                    let size = r.as_ref().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-                    println!("{ext}: {:?} bytes={size} secs={:.1}", r.map(|_| "ok"), t0.elapsed().as_secs_f32());
+                    let size = r
+                        .as_ref()
+                        .ok()
+                        .and_then(|p| std::fs::metadata(p).ok())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    println!(
+                        "{ext}: {:?} bytes={size} secs={:.1}",
+                        r.map(|_| "ok"),
+                        t0.elapsed().as_secs_f32()
+                    );
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -686,5 +837,9 @@ fn main() -> eframe::Result<()> {
         run_and_return: false,
         ..Default::default()
     };
-    eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, seek_ms)))))
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, seek_ms)))),
+    )
 }

@@ -42,8 +42,13 @@ pub enum MotionPreset {
 }
 
 impl MotionPreset {
-    pub const ALL: [MotionPreset; 5] =
-        [MotionPreset::Gentle, MotionPreset::Smooth, MotionPreset::Snappy, MotionPreset::Rapid, MotionPreset::Custom];
+    pub const ALL: [MotionPreset; 5] = [
+        MotionPreset::Gentle,
+        MotionPreset::Smooth,
+        MotionPreset::Snappy,
+        MotionPreset::Rapid,
+        MotionPreset::Custom,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -58,10 +63,22 @@ impl MotionPreset {
     /// The spring for this preset; `custom` is used only by [`MotionPreset::Custom`].
     pub fn spring(self, custom: SpringParams) -> SpringParams {
         match self {
-            MotionPreset::Gentle => SpringParams { response: 0.9, damping_ratio: 1.0 },
-            MotionPreset::Smooth => SpringParams { response: 0.6, damping_ratio: 0.95 },
-            MotionPreset::Snappy => SpringParams { response: 0.32, damping_ratio: 0.9 },
-            MotionPreset::Rapid => SpringParams { response: 0.15, damping_ratio: 1.0 },
+            MotionPreset::Gentle => SpringParams {
+                response: 0.9,
+                damping_ratio: 1.0,
+            },
+            MotionPreset::Smooth => SpringParams {
+                response: 0.6,
+                damping_ratio: 0.95,
+            },
+            MotionPreset::Snappy => SpringParams {
+                response: 0.32,
+                damping_ratio: 0.9,
+            },
+            MotionPreset::Rapid => SpringParams {
+                response: 0.15,
+                damping_ratio: 1.0,
+            },
             MotionPreset::Custom => custom,
         }
     }
@@ -117,10 +134,12 @@ impl MotionTrack {
         self.cursor.get(self.index(t)).copied().unwrap_or((0.5, 0.5))
     }
     pub fn camera_at(&self, t: f64) -> CameraState {
-        self.camera
-            .get(self.index(t))
-            .copied()
-            .unwrap_or(CameraState { scale: 1.0, cx: 0.5, cy: 0.5, speed: 0.0 })
+        self.camera.get(self.index(t)).copied().unwrap_or(CameraState {
+            scale: 1.0,
+            cx: 0.5,
+            cy: 0.5,
+            speed: 0.0,
+        })
     }
     pub fn cursor_alpha_at(&self, t: f64) -> f32 {
         self.cursor_alpha.get(self.index(t)).copied().unwrap_or(1.0)
@@ -184,7 +203,10 @@ pub fn compute(project: &Project) -> MotionTrack {
         alpha += (target_a - alpha) * 0.2;
         cursor_alpha.push(alpha);
 
-        let seg = project.zooms.iter().find(|z| z.enabled && t >= z.start_ms && t < z.end_ms);
+        let seg = project
+            .zooms
+            .iter()
+            .find(|z| z.enabled && t >= z.start_ms && t < z.end_ms);
         let (ts, tx, ty) = match seg {
             Some(z) => {
                 let level = z.level.max(1.0);
@@ -218,7 +240,16 @@ pub fn compute(project: &Project) -> MotionTrack {
         zy.step(ty, zoom_p, dt);
         let scale = zs.x.max(1.0);
         let speed = (((zx.x - px).powi(2) + (zy.x - py).powi(2)).sqrt() / dt) + zs.v.abs() * 0.2;
-        camera.push(CameraState { scale, cx: clamp_center(zx.x, scale), cy: clamp_center(zy.x, scale), speed });
+        camera.push(CameraState {
+            scale,
+            cx: clamp_center(zx.x, scale),
+            cy: clamp_center(zy.x, scale),
+            speed,
+        });
     }
-    MotionTrack { cursor, camera, cursor_alpha }
+    MotionTrack {
+        cursor,
+        camera,
+        cursor_alpha,
+    }
 }

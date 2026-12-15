@@ -56,7 +56,12 @@ mod sys {
 
     pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         let h = hwnd as HWND;
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         unsafe {
             if IsWindow(h) == 0 || IsIconic(h) != 0 {
                 return None;
@@ -100,7 +105,12 @@ mod sys {
         }
         if let Some((_, _, w, h)) = window_rect(hwnd as isize) {
             if w >= 120 && h >= 80 {
-                list.push(WinInfo { hwnd: hwnd as isize, title, w, h });
+                list.push(WinInfo {
+                    hwnd: hwnd as isize,
+                    title,
+                    w,
+                    h,
+                });
             }
         }
         1
@@ -130,7 +140,7 @@ mod sys {
             bi.bmiHeader.biHeight = -oh;
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB as u32;
+            bi.bmiHeader.biCompression = BI_RGB;
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
@@ -149,7 +159,7 @@ mod sys {
             if ok != 0 {
                 let src = std::slice::from_raw_parts(bits as *const u8, (ow * oh * 4) as usize);
                 let mut rgb = Vec::with_capacity((ow * oh * 3) as usize);
-                for px in src.chunks_exact(4) {
+                for px in src.as_chunks::<4>().0 {
                     rgb.extend_from_slice(&[px[2], px[1], px[0]]);
                 }
                 out = Some(rgb);
@@ -275,7 +285,7 @@ pub fn screen_still() -> Option<(u32, u32, Vec<u8>)> {
     let (x, y, w, h) = sys::screen_rect();
     let rgb = sys::grab(x, y, w, h, w, h)?;
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    for p in rgb.chunks_exact(3) {
+    for p in rgb.as_chunks::<3>().0 {
         rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
     }
     Some((w as u32, h as u32, rgba))
@@ -335,8 +345,15 @@ impl Recorder {
         let store_h = ((rec_h as f32 * k) as u32).max(16) & !1;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let clock = Arc::new(Mutex::new(Clock { started: Instant::now(), paused_total: Duration::ZERO, paused_at: None }));
-        let data = Arc::new(Mutex::new(RecData { rect: (0, 0, w0, h0), ..Default::default() }));
+        let clock = Arc::new(Mutex::new(Clock {
+            started: Instant::now(),
+            paused_total: Duration::ZERO,
+            paused_at: None,
+        }));
+        let data = Arc::new(Mutex::new(RecData {
+            rect: (0, 0, w0, h0),
+            ..Default::default()
+        }));
         let hotkey_stop = Arc::new(AtomicBool::new(false));
         let hotkey_pause = Arc::new(AtomicBool::new(false));
         let mut threads = Vec::new();
@@ -352,7 +369,10 @@ impl Recorder {
                 let Some((idx, rgb)) = msg else { break };
                 let mut buf = Vec::new();
                 let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, JPEG_QUALITY);
-                if enc.encode(&rgb, store_w, store_h, image::ExtendedColorType::Rgb8).is_ok() {
+                if enc
+                    .encode(&rgb, store_w, store_h, image::ExtendedColorType::Rgb8)
+                    .is_ok()
+                {
                     if let Ok(mut d) = data.lock() {
                         if d.images.len() <= idx {
                             d.images.resize(idx + 1, Vec::new());
@@ -426,7 +446,11 @@ impl Recorder {
                 let (rx, ry, rw, rh) = d.rect;
                 let x = (cx0 - rx) as f32 / rw.max(1) as f32;
                 let y = (cy0 - ry) as f32 / rh.max(1) as f32;
-                d.mouse.push(MouseSample { t_ms: 0.0, x: x.clamp(-0.05, 1.05), y: y.clamp(-0.05, 1.05) });
+                d.mouse.push(MouseSample {
+                    t_ms: 0.0,
+                    x: x.clamp(-0.05, 1.05),
+                    y: y.clamp(-0.05, 1.05),
+                });
             }
             threads.push(std::thread::spawn(move || {
                 let sink: sys::MouseSink = Box::new(move |kind, cx, cy| {
@@ -444,7 +468,12 @@ impl Recorder {
                         d.mouse.push(MouseSample { t_ms: t, x, y });
                         let inside = (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y);
                         if inside && matches!(kind, 2 | 4 | 6) {
-                            d.clicks.push(Click { t_ms: t, x, y, button: kind / 2 - 1 });
+                            d.clicks.push(Click {
+                                t_ms: t,
+                                x,
+                                y,
+                                button: kind / 2 - 1,
+                            });
                         }
                     }
                 });
@@ -474,7 +503,19 @@ impl Recorder {
             }));
         }
 
-        Some(Recorder { stop, clock, data, hotkey_stop, hotkey_pause, hook_thread, threads, store_w, store_h, rec_w, rec_h })
+        Some(Recorder {
+            stop,
+            clock,
+            data,
+            hotkey_stop,
+            hotkey_pause,
+            hook_thread,
+            threads,
+            store_w,
+            store_h,
+            rec_w,
+            rec_h,
+        })
     }
 
     pub fn elapsed_ms(&self) -> f64 {
@@ -530,7 +571,8 @@ impl Recorder {
         };
         // Drop frames whose picture failed to encode.
         let images = &p.images;
-        p.frames.retain(|f| images.get(f.image).map(|b| !b.is_empty()).unwrap_or(false));
+        p.frames
+            .retain(|f| images.get(f.image).map(|b| !b.is_empty()).unwrap_or(false));
         let dur = p.duration();
         p.trim_end = dur;
         p.zooms = openloom_core::project::auto_zooms(&p.clicks, dur, 2.0);
