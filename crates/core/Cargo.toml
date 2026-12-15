@@ -3,6 +3,7 @@ name = "openloom-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Recording model and motion engine for Open Loom"
 
 [dependencies]
