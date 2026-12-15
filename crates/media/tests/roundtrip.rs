@@ -89,7 +89,7 @@ fn reading_in_order_yields_every_frame() {
     let path = dir.path().join("t.mp4");
     write_sample(&path);
     let mut r = VideoReader::open(&path).unwrap();
-    let mut n = 0;
+    let mut n: i32 = 0;
     let mut last_t = -1.0;
     while let Some(f) = r.next_frame().unwrap() {
         assert!(f.t_ms > last_t, "timestamps go backwards");
