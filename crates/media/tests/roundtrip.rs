@@ -60,14 +60,14 @@ fn frames_decode_upright_with_the_right_colours() {
     let mut r = VideoReader::open(&path).unwrap();
     let f = r.frame_at(500.0).unwrap().expect("frame at 0.5 s");
     assert!(
-        close(pixel(&f, W / 2, 10), [230, 20, 20]),
+        close(pixel(f, W / 2, 10), [230, 20, 20]),
         "top {:?}",
-        pixel(&f, W / 2, 10)
+        pixel(f, W / 2, 10)
     );
     assert!(
-        close(pixel(&f, W / 2, H - 10), [20, 20, 230]),
+        close(pixel(f, W / 2, H - 10), [20, 20, 230]),
         "bottom {:?}",
-        pixel(&f, W / 2, H - 10)
+        pixel(f, W / 2, H - 10)
     );
 }
 
@@ -78,13 +78,9 @@ fn seeking_forward_and_back_returns_the_right_frame() {
     write_sample(&path);
     let mut r = VideoReader::open(&path).unwrap();
     let late = r.frame_at(1500.0).unwrap().unwrap();
-    assert!(close(pixel(&late, 10, 10), [20, 200, 40]), "{:?}", pixel(&late, 10, 10));
+    assert!(close(pixel(late, 10, 10), [20, 200, 40]), "{:?}", pixel(late, 10, 10));
     let early = r.frame_at(200.0).unwrap().unwrap();
-    assert!(
-        close(pixel(&early, 10, 10), [230, 20, 20]),
-        "{:?}",
-        pixel(&early, 10, 10)
-    );
+    assert!(close(pixel(early, 10, 10), [230, 20, 20]), "{:?}", pixel(early, 10, 10));
 }
 
 #[test]
@@ -100,5 +96,5 @@ fn reading_in_order_yields_every_frame() {
         last_t = f.t_ms;
         n += 1;
     }
-    assert!((n as i32 - 60).abs() <= 1, "{n} frames");
+    assert!((n - 60).abs() <= 1, "{n} frames");
 }
