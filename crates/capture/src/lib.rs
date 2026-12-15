@@ -24,6 +24,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 pub mod audio;
+pub mod camera;
 
 /// What to record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
