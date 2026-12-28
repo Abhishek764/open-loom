@@ -1,4 +1,4 @@
-use openloom_core::project::{Click, FrameRef, MouseSample, Project, ZoomSegment};
+use openloom_core::project::{new_folder, Click, FrameRef, MouseSample, Project, ZoomSegment};
 
 fn sample() -> Project {
     let mut p = Project::empty("Demo take", 1280, 720);
@@ -64,4 +64,15 @@ fn truncated_frame_store_is_an_error_not_a_crash() {
     let bytes = std::fs::read(&bin).unwrap();
     std::fs::write(&bin, &bytes[..bytes.len() - 2]).unwrap();
     assert!(Project::load(dir.path()).is_err());
+}
+
+#[test]
+fn two_recordings_with_the_same_name_get_their_own_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let projects = root.path().join("Projects");
+    let first = new_folder(&projects, "Recording 1").unwrap();
+    let second = new_folder(&projects, "Recording 1").unwrap();
+    assert_eq!(first, projects.join("Recording 1"));
+    assert_eq!(second, projects.join("Recording 1 (2)"));
+    assert!(first.is_dir() && second.is_dir());
 }

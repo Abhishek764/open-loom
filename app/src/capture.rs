@@ -367,7 +367,6 @@ pub struct Recorder {
 impl Recorder {
     /// Start recording `target` into a new project folder named `name`.
     pub fn start(target: Target, settings: &RecordSettings, name: String) -> Result<Recorder, String> {
-        let folder = openloom_core::project::projects_root().join(&name);
         let (source, crop_rect) = match target {
             Target::Screen => (Some(Source::Primary), None),
             Target::Window(h) => (Some(Source::Window(h)), None),
@@ -375,7 +374,8 @@ impl Recorder {
             Target::Camera => (None, None),
         };
         let rect0 = target_rect(target).ok_or("That window or area can't be recorded.")?;
-        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create the project folder: {e}"))?;
+        let folder = openloom_core::project::new_folder(&openloom_core::project::projects_root(), &name)
+            .map_err(|e| format!("Could not create the project folder: {e}"))?;
         let screen = match source {
             Some(source) => {
                 let mut opts = RecordOptions::new(source, &folder);

@@ -441,6 +441,22 @@ pub fn projects_root() -> PathBuf {
     base.join("Open Loom").join("Projects")
 }
 
+/// Make a folder for a new project in `root`. Never hands out one that already exists.
+pub fn new_folder(root: &Path, name: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    let mut folder = root.join(name);
+    let mut copy = 1;
+    loop {
+        match std::fs::create_dir(&folder) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                copy += 1;
+                folder = root.join(format!("{name} ({copy})"));
+            }
+            result => return result.map(|()| folder),
+        }
+    }
+}
+
 pub fn list_projects() -> Vec<(String, PathBuf, std::time::SystemTime)> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(projects_root()) {

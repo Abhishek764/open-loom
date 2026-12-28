@@ -87,6 +87,13 @@ struct App {
     started: Instant,
     pending_bar: bool,
     play_check: Option<selftest::PlayCheck>,
+    record_check: Option<RecordCheck>,
+}
+
+/// Progress of `--record`.
+struct RecordCheck {
+    length_ms: f64,
+    started: bool,
 }
 
 /// What the command line asked for.
@@ -99,6 +106,8 @@ struct Launch {
     camera: bool,
     /// Play the opened project, print how smoothly it went, quit.
     play: bool,
+    /// Record the screen for this long through the normal screens, report, quit.
+    record_ms: Option<f64>,
 }
 
 impl App {
@@ -111,6 +120,7 @@ impl App {
             seek_ms,
             camera,
             play,
+            record_ms,
         }: Launch,
     ) -> Result<Self, String> {
         theme::apply(&cc.egui_ctx);
@@ -143,6 +153,10 @@ impl App {
             started: Instant::now(),
             pending_bar: false,
             play_check: play.then(selftest::PlayCheck::default),
+            record_check: record_ms.map(|length_ms| RecordCheck {
+                length_ms,
+                started: false,
+            }),
         };
         app.mics = openloom_capture::audio::microphones()
             .into_iter()
@@ -344,6 +358,37 @@ impl App {
                     self.toast(format!("Recording failed: {e}"));
                 }
             }
+        }
+    }
+
+    /// Drive a recording from start to editor, the way a person would.
+    fn run_record_check(&mut self, ctx: &egui::Context) {
+        const SETTLE: Duration = Duration::from_secs(1);
+        let Some(check) = &mut self.record_check else { return };
+        match self.screen {
+            Screen::Home if check.started => {
+                let why = self.toast.as_ref().map_or("no reason given", |(m, _)| m.as_str());
+                println!("FAIL recording: {why}");
+                std::process::exit(1);
+            }
+            Screen::Home if self.opening.is_none() && self.started.elapsed() > SETTLE => {
+                check.started = true;
+                self.begin(ctx, Target::Screen);
+            }
+            Screen::Recording => {
+                let done = check.length_ms;
+                if self.recorder.as_ref().is_some_and(|r| r.elapsed_ms() >= done) {
+                    self.stop_recording(ctx);
+                }
+            }
+            Screen::Editor => {
+                self.record_check = None;
+                if let Some(p) = self.recent.first() {
+                    println!("ok   recorded, saved and opened {p:?}");
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
         }
     }
 
@@ -818,6 +863,7 @@ impl eframe::App for App {
             }
         }
         self.poll_camera();
+        self.run_record_check(ctx);
         if self.pending_bar {
             // The bar exists now; keep it out of the recording.
             capture::exclude_from_capture(TITLE, true);
@@ -1001,6 +1047,18 @@ fn window_icon() -> Option<egui::IconData> {
     })
 }
 
+/// Draw with DirectX 12 or Vulkan only. eframe would also load the OpenGL driver just to ask
+/// what it can do, and Intel's sometimes crashes when the app closes.
+fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    let mut setup = WgpuSetupCreateNew::default();
+    setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+    WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
+}
+
 fn main() -> eframe::Result<()> {
     // Installer and updater hooks: handles --veloapp-* arguments and exits when it does.
     velopack::VelopackApp::build().run();
@@ -1051,6 +1109,12 @@ fn main() -> eframe::Result<()> {
         seek_ms,
         camera: has("--camera"),
         play: has("--play"),
+        record_ms: args
+            .iter()
+            .position(|a| a == "--record")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<f64>().ok())
+            .map(|seconds| seconds * 1000.0),
     };
     let mut vp = egui::ViewportBuilder::default()
         .with_title(TITLE)
@@ -1069,6 +1133,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: vp,
         run_and_return: false,
+        wgpu_options: graphics(),
         ..Default::default()
     };
     eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))))
