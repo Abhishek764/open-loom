@@ -3,15 +3,19 @@
 
 use openloom_compositor::Compositor;
 use openloom_core::project::{CameraBackground, CameraLayout, Project};
-use openloom_matte::{Matte, Segmenter};
+use openloom_matte::{Detector, Found, Matte, MatteError, Steady};
 use openloom_media::{VideoFrame, VideoReader};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
-/// A jump longer than this makes the person detector start afresh.
+/// After a longer jump, the edges of the person are not carried over.
 const JUMP_MS: f64 = 500.0;
-/// Exported frames prepared ahead of the GPU.
-const AHEAD: usize = 4;
+/// A 60 fps camera shares one matte between two frames; finding the person takes longer than one
+/// lasts, and the shader snaps the matte's edge to each frame's own colours anyway.
+const MATTE_LASTS_MS: f64 = 25.0;
+/// Moments the preview may have under way at once. Finding the person takes longer than a camera
+/// frame lasts, so several frames are worked on side by side.
+const LIVE_IN_FLIGHT: usize = 3;
 
 /// The pictures that changed since the last frame; `None` means "same as before".
 #[derive(Clone, Default)]
@@ -41,8 +45,7 @@ impl Update {
             c.set_camera(f.width, f.height, &f.rgba);
         }
         if let Some(m) = &self.matte {
-            let side = openloom_matte::SIDE as u32;
-            c.set_matte(side, side, &m.person);
+            c.set_matte(openloom_matte::WIDTH as u32, openloom_matte::HEIGHT as u32, &m.person);
             c.set_room(m.room.width, m.room.height, &m.room.rgba);
         }
     }
@@ -71,8 +74,48 @@ impl Problems {
 /// Produces one kind of picture for one moment after another. Each source runs on a thread of
 /// its own, so finding the person never holds up the screen recording.
 trait Source: Default {
-    fn at(&mut self, p: &Project, t: f64) -> Update;
+    /// Exported frames prepared ahead of the GPU.
+    const AHEAD: usize;
+    fn at(&mut self, p: &Project, t: f64) -> Step;
     fn problems(&self) -> &[String];
+}
+
+/// A decoded moment whose person may still be being found.
+struct Step {
+    update: Update,
+    person: Option<Person>,
+}
+
+struct Person {
+    t_ms: f64,
+    found: mpsc::Receiver<Result<Found, MatteError>>,
+}
+
+/// Completes steps in order: waits for the person and calms the edges.
+#[derive(Default)]
+struct Finisher {
+    steady: Steady,
+    last_ms: Option<f64>,
+}
+
+impl Finisher {
+    fn finish(&mut self, step: Step) -> Result<Update, String> {
+        let Step { mut update, person } = step;
+        let Some(person) = person else {
+            return Ok(update);
+        };
+        let found = person
+            .found
+            .recv()
+            .map_err(|_| "person detection stopped")?
+            .map_err(|e| e.to_string())?;
+        if self.last_ms.is_none_or(|t| (person.t_ms - t).abs() > JUMP_MS) {
+            self.steady.reset();
+        }
+        self.last_ms = Some(person.t_ms);
+        update.matte = Some(Arc::new(self.steady.finish(found)));
+        Ok(update)
+    }
 }
 
 #[derive(Default)]
@@ -83,11 +126,14 @@ struct ScreenSource {
 }
 
 impl Source for ScreenSource {
-    fn at(&mut self, p: &Project, t: f64) -> Update {
-        Update {
+    const AHEAD: usize = 4;
+
+    fn at(&mut self, p: &Project, t: f64) -> Step {
+        let update = Update {
             screen: self.screen_at(p, t),
             ..Default::default()
-        }
+        };
+        Step { update, person: None }
     }
 
     fn problems(&self) -> &[String] {
@@ -99,18 +145,24 @@ impl Source for ScreenSource {
 struct CameraSource {
     camera: Option<VideoReader>,
     camera_shown: Option<f64>,
-    segmenter: Option<Segmenter>,
+    detector: Option<Arc<Detector>>,
     matte_for: Option<f64>,
     problems: Problems,
 }
 
 impl Source for CameraSource {
-    fn at(&mut self, p: &Project, t: f64) -> Update {
-        let mut update = Update::default();
+    // Enough to keep several detections running.
+    const AHEAD: usize = 12;
+
+    fn at(&mut self, p: &Project, t: f64) -> Step {
+        let mut step = Step {
+            update: Update::default(),
+            person: None,
+        };
         if p.settings.camera.layout != CameraLayout::Hidden {
-            self.camera_at(p, t, &mut update);
+            self.camera_at(p, t, &mut step);
         }
-        update
+        step
     }
 
     fn problems(&self) -> &[String] {
@@ -158,7 +210,7 @@ impl ScreenSource {
 }
 
 impl CameraSource {
-    fn camera_at(&mut self, p: &Project, t: f64, update: &mut Update) {
+    fn camera_at(&mut self, p: &Project, t: f64, step: &mut Step) {
         let (Some(local), Some(path)) = (p.camera_time_at(t), p.camera_path()) else {
             return;
         };
@@ -175,35 +227,37 @@ impl CameraSource {
         };
         if self.camera_shown != Some(frame.t_ms) {
             self.camera_shown = Some(frame.t_ms);
-            update.camera = Some(frame.clone());
+            step.update.camera = Some(frame.clone());
         }
-        if p.settings.camera.background != CameraBackground::Original && self.matte_for != Some(frame.t_ms) {
-            update.matte = self.find_person(&frame);
+        if p.settings.camera.background != CameraBackground::Original && self.matte_is_old(frame.t_ms) {
+            step.person = self.find_person(frame);
         }
     }
 
-    fn find_person(&mut self, frame: &VideoFrame) -> Option<Arc<Matte>> {
-        if self.segmenter.is_none() {
-            match Segmenter::new() {
-                Ok(s) => self.segmenter = Some(s),
+    fn matte_is_old(&self, t: f64) -> bool {
+        self.matte_for.is_none_or(|m| !(0.0..MATTE_LASTS_MS).contains(&(t - m)))
+    }
+
+    /// Start looking for the person in a frame.
+    fn find_person(&mut self, frame: Arc<VideoFrame>) -> Option<Person> {
+        if self.detector.is_none() {
+            match Detector::new() {
+                Ok(d) => self.detector = Some(Arc::new(d)),
                 Err(e) => {
                     self.problems.add(e.to_string());
                     return None;
                 }
             }
         }
-        let segmenter = self.segmenter.as_mut()?;
-        if self.matte_for.is_none_or(|t| (frame.t_ms - t).abs() > JUMP_MS) {
-            segmenter.reset();
-        }
-        self.matte_for = Some(frame.t_ms);
-        match segmenter.find(frame.width, frame.height, &frame.rgba) {
-            Ok(m) => Some(Arc::new(m)),
-            Err(e) => {
-                self.problems.add(e.to_string());
-                None
-            }
-        }
+        let detector = self.detector.clone()?;
+        let t_ms = frame.t_ms;
+        self.matte_for = Some(t_ms);
+        let (tx, found) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Nobody waits for the answer when the preview was closed meanwhile.
+            let _ = tx.send(detector.find(frame.width, frame.height, &frame.rgba));
+        });
+        Some(Person { t_ms, found })
     }
 }
 
@@ -219,12 +273,13 @@ fn decode(bytes: &[u8]) -> Option<Arc<VideoFrame>> {
     }))
 }
 
-type Prepared = mpsc::Receiver<Result<Update, String>>;
+type Prepared = mpsc::Receiver<Result<Step, String>>;
 
 /// Frames for the export, decoded a few ahead of whoever draws them.
 pub struct Stream {
     screen: Prepared,
     camera: Prepared,
+    finisher: Finisher,
 }
 
 impl Stream {
@@ -232,27 +287,29 @@ impl Stream {
         Stream {
             screen: prepare::<ScreenSource>(p.clone(), times.clone()),
             camera: prepare::<CameraSource>(p, times),
+            finisher: Finisher::default(),
         }
     }
 
     /// The next frame's changes, or the reason the recording can't be read.
-    pub fn next(&self) -> Result<Update, String> {
+    pub fn next(&mut self) -> Result<Update, String> {
         let stopped = |_| "The recording could not be read".to_string();
-        let mut update = self.screen.recv().map_err(stopped)??;
-        update.merge(self.camera.recv().map_err(stopped)??);
+        let mut update = self.screen.recv().map_err(stopped)??.update;
+        let camera = self.camera.recv().map_err(stopped)??;
+        update.merge(self.finisher.finish(camera)?);
         Ok(update)
     }
 }
 
 fn prepare<S: Source>(p: Arc<Project>, times: impl Iterator<Item = f64> + Send + 'static) -> Prepared {
-    let (tx, rx) = mpsc::sync_channel(AHEAD);
+    let (tx, rx) = mpsc::sync_channel(S::AHEAD);
     std::thread::spawn(move || {
         let mut source = S::default();
         for t in times {
-            let update = source.at(&p, t);
+            let step = source.at(&p, t);
             let item = match source.problems().first() {
                 Some(e) => Err(e.clone()),
-                None => Ok(update),
+                None => Ok(step),
             };
             // The receiver goes away when the export is cancelled.
             if tx.send(item).is_err() {
@@ -281,16 +338,34 @@ impl Lane {
     fn new<S: Source>(wake: impl Fn() + Send + 'static) -> Lane {
         let mail = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
         let shared = mail.clone();
+        let (steps, started) = mpsc::sync_channel::<Step>(LIVE_IN_FLIGHT);
         std::thread::spawn(move || {
             let mut source = S::default();
             while let Some((project, t)) = next_wanted(&shared) {
-                let update = source.at(&project, t);
-                let fresh = !update.is_empty();
-                {
-                    let mut m = lock(&shared.0);
-                    m.ready.merge(update);
-                    m.problem = source.problems().last().cloned();
+                let step = source.at(&project, t);
+                if let Some(e) = source.problems().last() {
+                    lock(&shared.0).problem = Some(e.clone());
                 }
+                if steps.send(step).is_err() {
+                    return;
+                }
+            }
+        });
+        let shared = mail.clone();
+        std::thread::spawn(move || {
+            let mut finisher = Finisher::default();
+            for step in started {
+                let fresh = match finisher.finish(step) {
+                    Ok(update) if update.is_empty() => false,
+                    Ok(update) => {
+                        lock(&shared.0).ready.merge(update);
+                        true
+                    }
+                    Err(e) => {
+                        lock(&shared.0).problem = Some(e);
+                        true
+                    }
+                };
                 if fresh {
                     wake();
                 }

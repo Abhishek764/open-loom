@@ -15,7 +15,7 @@ Last updated: 2026-12-29.
 
 - This PC has no MSVC linker: the repo folder uses the `stable-x86_64-pc-windows-gnu` override. CI uses MSVC.
 - Tests that need a desktop, speakers or a camera are `#[ignore]`d. Run them locally with `-- --ignored`.
-- Checks: `sh scripts/check.sh`. App checks: `--selftest-export`, `--selftest-record [--camera] [--120] [--keep]`.
+- Checks: `sh scripts/check.sh`. App checks: `--selftest-export [--open <project>]`, `--open <project> --play` (preview smoothness), `--selftest-record [--camera] [--120] [--keep]`.
 - Projects live in `%LOCALAPPDATA%\Open Loom\Projects` (Controlled Folder Access blocks unsigned apps from Videos). Override with `OPENLOOM_PROJECTS`.
 - Old test files in `C:\Users\abhis\Videos\Open Loom` must be deleted by hand.
 

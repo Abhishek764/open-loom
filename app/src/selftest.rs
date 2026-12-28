@@ -1,12 +1,53 @@
 //! Developer checks run from the command line, without a window.
 
 use crate::capture::{RecordSettings, Recorder, Target};
+use crate::editor::Editor;
 use crate::{export, sample};
 use openloom_capture::camera::CameraFeed;
 use openloom_core::project::{CameraBackground, Project};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Plays the open project once and reports how evenly the preview was drawn.
+#[derive(Default)]
+pub struct PlayCheck {
+    warm_up: u32,
+    last: Option<Instant>,
+    gaps_ms: Vec<f64>,
+}
+
+impl PlayCheck {
+    /// Call on every drawn frame; true once the project has played to its end.
+    pub fn frame(&mut self, editor: &mut Editor) -> bool {
+        const WARM_UP_FRAMES: u32 = 30;
+        self.warm_up += 1;
+        if self.warm_up < WARM_UP_FRAMES {
+            return false;
+        }
+        if self.warm_up == WARM_UP_FRAMES {
+            editor.toggle_play();
+        }
+        let now = Instant::now();
+        if let Some(before) = self.last.replace(now) {
+            self.gaps_ms.push((now - before).as_secs_f64() * 1000.0);
+        }
+        if editor.is_playing() {
+            return false;
+        }
+        self.gaps_ms.sort_by(f64::total_cmp);
+        let at = |share: f64| self.gaps_ms[(self.gaps_ms.len() as f64 * share) as usize];
+        let average = self.gaps_ms.iter().sum::<f64>() / self.gaps_ms.len() as f64;
+        println!(
+            "preview: {} frames, {:.1} fps; frame gaps: middle {:.1} ms, 99th percentile {:.1} ms",
+            self.gaps_ms.len(),
+            1000.0 / average,
+            at(0.5),
+            at(0.99)
+        );
+        true
+    }
+}
 
 /// Export and wait; prints how fast it went.
 fn run_export(p: Project, o: export::Options, label: &str) -> bool {
@@ -48,6 +89,23 @@ fn options(format: export::Format, height: u32, fps: u32, dir: &Path, name: &str
         quality: export::Quality::Medium,
         path: dir.join(name),
     }
+}
+
+/// Export a saved project at 1080p60.
+pub fn export_project(folder: &Path) -> bool {
+    let p = match Project::load(folder) {
+        Ok(p) => p,
+        Err(e) => {
+            println!("FAIL open {}: {e}", folder.display());
+            return false;
+        }
+    };
+    let dir = std::env::temp_dir();
+    let name = format!("open-loom-selftest-{}.mp4", std::process::id());
+    let o = options(export::Format::Mp4, 1080, 60, &dir, &name);
+    let ok = run_export(p, o, "project 1080p60");
+    let _ = std::fs::remove_file(dir.join(name));
+    ok
 }
 
 /// Export three seconds of the sample as MP4 and GIF.

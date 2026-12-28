@@ -12,6 +12,8 @@ const SWATCH_RADIUS: f32 = 8.0;
 pub fn picker(ui: &mut egui::Ui, id: &str, width: f32, text: String, list: impl FnOnce(&mut egui::Ui)) {
     let row = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(vec2(width, ROW_H), row, |ui| {
+        // The box is laid out from this height; the default is less than it needs and sets it off centre.
+        ui.spacing_mut().interact_size.y = ROW_H;
         egui::ComboBox::from_id_salt(id)
             .width(width)
             .truncate()
@@ -23,7 +25,8 @@ pub fn picker(ui: &mut egui::Ui, id: &str, width: f32, text: String, list: impl 
 pub fn labeled_slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, reset: f32) {
     let span = range.end() - range.start();
     let decimals = if span <= 5.0 { 2 } else { 0 };
-    ui.horizontal(|ui| {
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW_H), row, |ui| {
         ui.add_sized(vec2(66.0, 18.0), egui::Label::new(RichText::new(label).color(MUTED)));
         ui.add(egui::Slider::new(v, range.clone()).show_value(false));
         let value = egui::DragValue::new(v)

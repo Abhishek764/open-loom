@@ -2551,6 +2551,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "tempfile",
  "tiny-skia",
  "velopack",
  "wgpu",

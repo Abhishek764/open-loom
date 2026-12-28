@@ -256,7 +256,7 @@ fn draw_all(
     }
     let start = p.trim_start;
     let time = move |i: usize| start + i as f64 * 1000.0 / fps as f64;
-    let frames = pictures::Stream::new(Arc::new(p.clone()), (0..total).map(time));
+    let mut frames = pictures::Stream::new(Arc::new(p.clone()), (0..total).map(time));
 
     let mut written = 0;
     let mut write_next = |gpu: &mut Compositor| -> Result<bool, String> {
@@ -282,4 +282,114 @@ fn draw_all(
     }
     while write_next(&mut gpu)? {}
     sink.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openloom_core::project::{CameraBackground, CameraLayout, VideoClip};
+    use openloom_media::{VideoReader, VideoWriter, WriterOptions};
+    use std::path::Path;
+    use std::time::Duration;
+
+    const RED: [u8; 4] = [220, 30, 30, 255];
+    const GREEN: [u8; 4] = [30, 200, 40, 255];
+
+    fn write_clip(folder: &Path, file: &str, (w, h): (u32, u32), colour: [u8; 4]) -> VideoClip {
+        let mut out = VideoWriter::create(&folder.join(file), WriterOptions::new(w, h, 30)).unwrap();
+        let picture = colour.repeat((w * h) as usize);
+        for i in 0..15 {
+            out.push_rgba(&picture, i as f64 * 1000.0 / 30.0).unwrap();
+        }
+        out.finish().unwrap();
+        VideoClip {
+            file: file.into(),
+            start_ms: 0.0,
+            end_ms: 500.0,
+        }
+    }
+
+    /// Half a second of a red screen with an empty green room in the middle of it.
+    fn project(folder: &Path) -> Project {
+        let mut p = Project::empty("export", 640, 360);
+        p.folder = Some(folder.to_path_buf());
+        p.screen = vec![write_clip(folder, "screen.mp4", (640, 360), RED)];
+        p.camera = Some(write_clip(folder, "camera.mp4", (320, 180), GREEN));
+        p.trim_end = 500.0;
+        let c = &mut p.settings.camera;
+        (c.x, c.y, c.size) = (0.5, 0.5, 0.4);
+        p
+    }
+
+    /// Export and return the colour in the middle of the last frame, and the frame count.
+    fn middle_of_export(p: &Project, fps: u32) -> ([u8; 3], usize) {
+        let path = p.folder.clone().unwrap().join("out.mp4");
+        let job = start(
+            p.clone(),
+            Options {
+                format: Format::Mp4,
+                resolution: RESOLUTIONS.iter().position(|r| r.1 == Some(720)).unwrap(),
+                fps,
+                quality: Quality::Medium,
+                path: path.clone(),
+            },
+        );
+        while job.status.lock().unwrap().result.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        job.status.lock().unwrap().result.clone().unwrap().unwrap();
+        let mut reader = VideoReader::open(&path).unwrap();
+        let (mut last, mut count) = (None, 0);
+        while let Some(f) = reader.next_frame().unwrap() {
+            last = Some(f);
+            count += 1;
+        }
+        let f = last.unwrap();
+        let at = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+        ([f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]], count)
+    }
+
+    fn is(got: [u8; 3], want: [u8; 4]) -> bool {
+        got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 25)
+    }
+
+    #[test]
+    fn the_camera_is_in_the_exported_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        let (colour, frames) = middle_of_export(&p, 120);
+        assert!(is(colour, GREEN), "{colour:?}");
+        assert_eq!(frames, 60, "half a second at 120 fps");
+
+        p.settings.camera.layout = CameraLayout::Hidden;
+        let (colour, _) = middle_of_export(&p, 30);
+        assert!(is(colour, RED), "{colour:?}");
+    }
+
+    #[test]
+    fn cutting_out_the_room_leaves_the_recording_visible_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        p.settings.camera.background = CameraBackground::Remove;
+        let (colour, _) = middle_of_export(&p, 30);
+        assert!(is(colour, RED), "{colour:?}");
+    }
+
+    #[test]
+    fn a_missing_video_is_reported_and_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        p.screen[0].file = "gone.mp4".into();
+        let path = dir.path().join("out.mp4");
+        let options = Options {
+            format: Format::Mp4,
+            resolution: 0,
+            fps: 30,
+            quality: Quality::Medium,
+            path: path.clone(),
+        };
+        let result = run(&p, &options, &Mutex::new(Status::default()), &AtomicBool::new(false));
+        assert!(result.unwrap_err().contains("could not be read"));
+        assert!(!path.exists());
+    }
 }

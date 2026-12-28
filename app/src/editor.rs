@@ -290,7 +290,11 @@ impl Editor {
         back
     }
 
-    fn toggle_play(&mut self) {
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn toggle_play(&mut self) {
         if !self.playing && self.t >= self.project.trim_end - 1.0 {
             self.t = self.project.trim_start;
         }

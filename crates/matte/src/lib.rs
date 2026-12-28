@@ -6,13 +6,18 @@ use std::sync::Arc;
 
 use tract_onnx::prelude::*;
 
-const MODEL: &[u8] = include_bytes!("../model/selfie_segmentation.onnx");
-/// Width and height of the model's input and of the matte.
-pub const SIDE: usize = 256;
+const MODEL: &[u8] = include_bytes!("../model/selfie_segmentation_landscape.onnx");
+/// Size of the model's input and of the matte.
+pub const WIDTH: usize = 256;
+pub const HEIGHT: usize = 144;
 const ROOM_W: usize = 96;
 const ROOM_H: usize = 54;
 /// How much of the previous matte is kept where little changed; calms flickering edges.
 const STEADY: f32 = 0.55;
+/// Matte values from here on are visible once the edge is sharpened.
+const VISIBLE: f32 = 0.3;
+/// Separate pieces smaller than this share of the biggest one are mistakes, not people.
+const SMALLEST_PIECE: f32 = 0.1;
 
 #[derive(Debug)]
 pub struct MatteError(String);
@@ -40,51 +45,70 @@ pub struct Room {
 
 #[derive(Clone, Debug)]
 pub struct Matte {
-    /// [`SIDE`]×[`SIDE`] values stretched over the whole frame; 255 = person.
+    /// [`WIDTH`]×[`HEIGHT`] values stretched over the whole frame; 255 = person.
     pub person: Vec<u8>,
     /// The room with the person smoothed away, ready to blur.
     pub room: Room,
 }
 
-/// Finds the person in a run of frames from one camera.
-pub struct Segmenter {
+/// Finds people in single frames. Frames can be worked on side by side, from several threads.
+pub struct Detector {
     model: Arc<TypedRunnableModel>,
-    previous: Option<Vec<f32>>,
 }
 
-impl Segmenter {
-    pub fn new() -> Result<Segmenter, MatteError> {
+/// What a [`Detector`] saw in one frame, for [`Steady`] to finish.
+pub struct Found {
+    small: Vec<[f32; 3]>,
+    alpha: Vec<f32>,
+}
+
+impl Detector {
+    pub fn new() -> Result<Detector, MatteError> {
         // The file's own shape notes use symbolic sizes that clash with the fixed input size.
         let model = tract_onnx::onnx()
             .with_ignore_value_info(true)
             .with_ignore_output_shapes(true)
             .model_for_read(&mut std::io::Cursor::new(MODEL))
-            .and_then(|m| m.with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into()))
+            .and_then(|m| m.with_input_fact(0, f32::fact([1, 3, HEIGHT, WIDTH]).into()))
             .and_then(|m| m.into_optimized())
             .and_then(|m| m.into_runnable())
             .map_err(failed)?;
-        Ok(Segmenter { model, previous: None })
-    }
-
-    /// Forget earlier frames, after a jump in time.
-    pub fn reset(&mut self) {
-        self.previous = None;
+        Ok(Detector { model })
     }
 
     /// Find the person in an RGBA frame.
-    pub fn find(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<Matte, MatteError> {
+    pub fn find(&self, width: u32, height: u32, rgba: &[u8]) -> Result<Found, MatteError> {
         let (w, h) = (width as usize, height as usize);
         if w == 0 || h == 0 || rgba.len() != w * h * 4 {
             return Err(MatteError("the camera picture has the wrong size".into()));
         }
         let small = shrink(rgba, w, h);
-        let input = tract_ndarray::Array4::from_shape_fn((1, 3, SIDE, SIDE), |(_, c, y, x)| small[y * SIDE + x][c]);
+        let input = tract_ndarray::Array4::from_shape_fn((1, 3, HEIGHT, WIDTH), |(_, c, y, x)| small[y * WIDTH + x][c]);
         let out = self.model.run(tvec!(input.into_tensor().into())).map_err(failed)?;
         let found = out[0].to_plain_array_view::<f32>().map_err(failed)?;
         let mut alpha: Vec<f32> = found.iter().map(|v| v.clamp(0.0, 1.0)).collect();
-        if alpha.len() != SIDE * SIDE {
+        if alpha.len() != WIDTH * HEIGHT {
             return Err(MatteError("the model returned the wrong size".into()));
         }
+        drop_specks(&mut alpha);
+        Ok(Found { small, alpha })
+    }
+}
+
+/// Calms flickering edges over a run of frames from one camera, given in order.
+#[derive(Default)]
+pub struct Steady {
+    previous: Option<Vec<f32>>,
+}
+
+impl Steady {
+    /// Forget earlier frames, after a jump in time.
+    pub fn reset(&mut self) {
+        self.previous = None;
+    }
+
+    pub fn finish(&mut self, found: Found) -> Matte {
+        let Found { small, mut alpha } = found;
         if let Some(before) = &self.previous {
             for (a, b) in alpha.iter_mut().zip(before) {
                 // Real movement changes the matte a lot and passes through; flicker is averaged out.
@@ -97,7 +121,44 @@ impl Segmenter {
             room: empty_room(&small, &alpha),
         };
         self.previous = Some(alpha);
-        Ok(matte)
+        matte
+    }
+}
+
+/// Clear small pieces that are not connected to anyone.
+fn drop_specks(alpha: &mut [f32]) {
+    let mut seen: Vec<bool> = alpha.iter().map(|a| *a < VISIBLE).collect();
+    let mut pieces: Vec<Vec<usize>> = Vec::new();
+    for start in 0..alpha.len() {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut piece = vec![start];
+        let mut next = 0;
+        while let Some(&i) = piece.get(next) {
+            next += 1;
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            let around = [
+                (x > 0).then(|| i - 1),
+                (x + 1 < WIDTH).then(|| i + 1),
+                (y > 0).then(|| i - WIDTH),
+                (y + 1 < HEIGHT).then(|| i + WIDTH),
+            ];
+            for n in around.into_iter().flatten() {
+                if !std::mem::replace(&mut seen[n], true) {
+                    piece.push(n);
+                }
+            }
+        }
+        pieces.push(piece);
+    }
+    let biggest = pieces.iter().map(Vec::len).max().unwrap_or(0) as f32;
+    for i in pieces
+        .iter()
+        .filter(|p| (p.len() as f32) < biggest * SMALLEST_PIECE)
+        .flatten()
+    {
+        alpha[*i] = 0.0;
     }
 }
 
@@ -105,16 +166,15 @@ impl Segmenter {
 fn shrink(rgba: &[u8], w: usize, h: usize) -> Vec<[f32; 3]> {
     /// Spots averaged per cell and direction.
     const TAPS: usize = 3;
-    let pick =
-        |i: usize, tap: usize, size: usize| (((i * TAPS + tap) * 2 + 1) * size / (SIDE * TAPS * 2)).min(size - 1);
-    let mut out = Vec::with_capacity(SIDE * SIDE);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
+    let pick = |i: usize, tap: usize, cells: usize, size: usize| ((i * TAPS + tap) * 2 + 1) * size / (cells * TAPS * 2);
+    let mut out = Vec::with_capacity(WIDTH * HEIGHT);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
             let mut sum = [0u32; 3];
             for ty in 0..TAPS {
-                let row = pick(y, ty, h) * w;
+                let row = pick(y, ty, HEIGHT, h) * w;
                 for tx in 0..TAPS {
-                    let at = (row + pick(x, tx, w)) * 4;
+                    let at = (row + pick(x, tx, WIDTH, w)) * 4;
                     for (s, v) in sum.iter_mut().zip(&rgba[at..at + 3]) {
                         *s += *v as u32;
                     }
@@ -130,11 +190,11 @@ fn shrink(rgba: &[u8], w: usize, h: usize) -> Vec<[f32; 3]> {
 /// an average of its surroundings, counting only room pixels.
 fn empty_room(small: &[[f32; 3]], alpha: &[f32]) -> Room {
     let mut cells = vec![[0f32; 4]; ROOM_W * ROOM_H];
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let i = y * SIDE + x;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let i = y * WIDTH + x;
             let weight = (1.0 - alpha[i]).powi(3) + 1e-4;
-            let c = &mut cells[y * ROOM_H / SIDE * ROOM_W + x * ROOM_W / SIDE];
+            let c = &mut cells[y * ROOM_H / HEIGHT * ROOM_W + x * ROOM_W / WIDTH];
             for (sum, v) in c.iter_mut().zip(small[i]) {
                 *sum += v * weight;
             }

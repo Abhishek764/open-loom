@@ -139,6 +139,12 @@ impl VideoReader {
 
     /// Decode the next frame in file order; `None` at the end.
     pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        let next = self.next_sample()?;
+        next.map(|(sample, ts)| self.convert(&sample, ts)).transpose()
+    }
+
+    /// The next decoded picture, still in the video's own colour format, and its time.
+    fn next_sample(&mut self) -> Result<Option<(IMFSample, i64)>> {
         if self.ended {
             return Ok(None);
         }
@@ -159,7 +165,7 @@ impl VideoReader {
                 self.colours = colour_formula(&self.reader, self.area.height)?;
             }
             let Some(sample) = sample else { continue };
-            return Ok(Some(self.convert(&sample, ts)?));
+            return Ok(Some((sample, ts)));
         }
     }
 
@@ -217,12 +223,18 @@ impl VideoReader {
             Some((false, true)) => {}
             _ => self.seek(t_ms)?,
         }
-        while let Some(f) = self.next_frame()? {
-            let done = f.t_ms + f.duration_ms.max(1.0) > t_ms;
-            self.current = Some(Arc::new(f));
-            if done {
+        // Frames that are passed over are never converted.
+        let mut last = None;
+        while let Some((sample, ts)) = self.next_sample()? {
+            let duration = unsafe { sample.GetSampleDuration() }.unwrap_or(0);
+            let end_ms = ts as f64 / 10_000.0 + (duration as f64 / 10_000.0).max(1.0);
+            last = Some((sample, ts));
+            if end_ms > t_ms {
                 break;
             }
+        }
+        if let Some((sample, ts)) = last {
+            self.current = Some(Arc::new(self.convert(&sample, ts)?));
         }
         Ok(self.current.as_ref())
     }

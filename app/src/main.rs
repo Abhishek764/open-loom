@@ -24,6 +24,10 @@ use widgets::picker;
 
 pub const TITLE: &str = "Open Loom";
 
+const SHOT_AFTER: Duration = Duration::from_secs(4);
+/// Width of the panel with camera, sound and frame rate.
+const OPTIONS_WIDTH: f32 = 904.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     FullScreen,
@@ -80,17 +84,34 @@ struct App {
     toast: Option<(String, Instant)>,
     shot: Option<PathBuf>,
     shot_requested: bool,
-    frames: u64,
+    started: Instant,
     pending_bar: bool,
+    play_check: Option<selftest::PlayCheck>,
+}
+
+/// What the command line asked for.
+struct Launch {
+    shot: Option<PathBuf>,
+    open_sample: bool,
+    open: Option<PathBuf>,
+    seek_ms: Option<f64>,
+    /// Turn the first camera on.
+    camera: bool,
+    /// Play the opened project, print how smoothly it went, quit.
+    play: bool,
 }
 
 impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        shot: Option<PathBuf>,
-        open_sample: bool,
-        open: Option<PathBuf>,
-        seek_ms: Option<f64>,
+        Launch {
+            shot,
+            open_sample,
+            open,
+            seek_ms,
+            camera,
+            play,
+        }: Launch,
     ) -> Result<Self, String> {
         theme::apply(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().ok_or("no graphics adapter found")?;
@@ -119,8 +140,9 @@ impl App {
             toast: None,
             shot,
             shot_requested: false,
-            frames: 0,
+            started: Instant::now(),
             pending_bar: false,
+            play_check: play.then(selftest::PlayCheck::default),
         };
         app.mics = openloom_capture::audio::microphones()
             .into_iter()
@@ -135,9 +157,12 @@ impl App {
         }
         if open_sample {
             app.open_editor(sample::sample_project());
-            if let (Some(ms), Some(ed)) = (seek_ms, app.editor.as_mut()) {
-                ed.seek(ms);
-            }
+        }
+        if let (Some(ms), Some(ed)) = (seek_ms, app.editor.as_mut()) {
+            ed.seek(ms);
+        }
+        if camera {
+            app.choose_camera(app.cameras.first().cloned());
         }
         Ok(app)
     }
@@ -470,15 +495,18 @@ impl App {
 
                 // Sources row
                 ui.vertical_centered(|ui| {
-                    egui::Frame::default()
-                        .fill(PANEL)
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(egui::Margin::symmetric(18, 12))
-                        .show(ui, |ui| {
-                            let row = egui::Layout::left_to_right(egui::Align::Center);
-                            let size = vec2(ui.available_width(), 28.0);
-                            ui.allocate_ui_with_layout(size, row, |ui| self.recording_options(ui));
-                        });
+                    // A set width keeps the panel centred.
+                    ui.allocate_ui(vec2(OPTIONS_WIDTH, 54.0), |ui| {
+                        egui::Frame::default()
+                            .fill(PANEL)
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(egui::Margin::symmetric(18, 12))
+                            .show(ui, |ui| {
+                                let row = egui::Layout::left_to_right(egui::Align::Center);
+                                let size = vec2(ui.available_width(), 28.0);
+                                ui.allocate_ui_with_layout(size, row, |ui| self.recording_options(ui));
+                            });
+                    });
                     ui.add_space(18.0);
                     let rec = ui.add_sized(
                         vec2(150.0, 48.0),
@@ -784,7 +812,11 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.frames += 1;
+        if let (Some(check), Some(editor)) = (&mut self.play_check, &mut self.editor) {
+            if check.frame(editor) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         self.poll_camera();
         if self.pending_bar {
             // The bar exists now; keep it out of the recording.
@@ -826,9 +858,10 @@ impl eframe::App for App {
             }
         }
 
-        // --screenshot: draw ~120 frames, save the picture, quit.
+        // --screenshot: give videos time to open, save the picture, quit. Counting frames is not
+        // enough: a covered window draws them without waiting for the display.
         if let Some(path) = self.shot.clone() {
-            if self.frames >= 120 && !self.shot_requested {
+            if self.started.elapsed() > SHOT_AFTER && !self.shot_requested {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                 self.shot_requested = true;
             }
@@ -999,7 +1032,11 @@ fn main() -> eframe::Result<()> {
 
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--selftest-export") {
-        std::process::exit(if selftest::export() { 0 } else { 1 });
+        let ok = match &open {
+            Some(folder) => selftest::export_project(folder),
+            None => selftest::export(),
+        };
+        std::process::exit(if ok { 0 } else { 1 });
     }
     if has("--selftest-record") {
         let fps = if has("--120") { 120 } else { 60 };
@@ -1007,6 +1044,14 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    let launch = Launch {
+        shot,
+        open_sample,
+        open,
+        seek_ms,
+        camera: has("--camera"),
+        play: has("--play"),
+    };
     let mut vp = egui::ViewportBuilder::default()
         .with_title(TITLE)
         .with_inner_size([1180.0, 760.0])
@@ -1014,7 +1059,7 @@ fn main() -> eframe::Result<()> {
     if let Some(icon) = window_icon() {
         vp = vp.with_icon(std::sync::Arc::new(icon));
     }
-    if shot.is_some() {
+    if launch.shot.is_some() {
         vp = vp.with_active(false);
         #[cfg(windows)]
         {
@@ -1026,9 +1071,5 @@ fn main() -> eframe::Result<()> {
         run_and_return: false,
         ..Default::default()
     };
-    eframe::run_native(
-        TITLE,
-        options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, open, seek_ms)?))),
-    )
+    eframe::run_native(TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, launch)?))))
 }
