@@ -1,10 +1,17 @@
 use std::path::Path;
 
-use windows_capture::encoder::{
-    AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder, VideoSettingsSubType,
-};
+use windows::core::HSTRING;
+use windows::Win32::Media::MediaFoundation::*;
 
+use crate::reader::startup;
 use crate::{path_error, MediaError, Result};
+
+const TICKS_PER_MS: f64 = 10_000.0;
+const TICKS_PER_SECOND: u64 = 10_000_000;
+/// AAC at 192 kbit/s.
+const AAC_BYTES_PER_SECOND: u32 = 24_000;
+/// 16-bit stereo.
+const PCM_FRAME_BYTES: u32 = 4;
 
 #[derive(Clone, Debug)]
 pub struct WriterOptions {
@@ -37,12 +44,51 @@ pub fn suggested_bitrate(width: u32, height: u32, fps: u32) -> u32 {
     (width as f64 * height as f64 * fps.max(1) as f64 * 0.12).clamp(2_000_000.0, 120_000_000.0) as u32
 }
 
-/// Encodes RGBA frames to an MP4 file with the hardware encoder.
+/// Encodes frames to an MP4 file with the hardware encoder.
+///
+/// Adding a frame waits while the encoder is behind, so frames never pile up in memory.
 pub struct VideoWriter {
-    encoder: Option<VideoEncoder>,
+    sink: IMFSinkWriter,
+    video: u32,
+    audio: Option<u32>,
     width: u32,
     height: u32,
-    scratch: Vec<u8>,
+    frame_ticks: i64,
+    sound_frames: u64,
+}
+
+// SAFETY: sink writers are free-threaded; `&mut self` keeps calls from overlapping.
+unsafe impl Send for VideoWriter {}
+
+/// Two 32-bit values in one attribute, the way Media Foundation stores sizes and ratios.
+fn pair(a: u32, b: u32) -> u64 {
+    (a as u64) << 32 | b as u64
+}
+
+fn video_type(o: &WriterOptions, format: &windows::core::GUID) -> Result<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, format)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, pair(o.width, o.height))?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, pair(o.fps.max(1), 1))?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
+        Ok(t)
+    }
+}
+
+fn sound_type(format: &windows::core::GUID, bytes_per_second: u32) -> Result<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        t.SetGUID(&MF_MT_SUBTYPE, format)?;
+        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, crate::MIX_RATE)?;
+        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second)?;
+        Ok(t)
+    }
 }
 
 impl VideoWriter {
@@ -53,80 +99,133 @@ impl VideoWriter {
                 o.width, o.height
             )));
         }
-        let codec = if o.hevc {
-            VideoSettingsSubType::HEVC
-        } else {
-            VideoSettingsSubType::H264
-        };
+        startup();
+        Self::open(path, &o).map_err(|e| path_error(path, e))
+    }
+
+    fn open(path: &Path, o: &WriterOptions) -> Result<VideoWriter> {
         let bitrate = o.bitrate.unwrap_or_else(|| suggested_bitrate(o.width, o.height, o.fps));
-        let encoder = VideoEncoder::new(
-            VideoSettingsBuilder::new(o.width, o.height)
-                .sub_type(codec)
-                .frame_rate(o.fps)
-                .bitrate(bitrate),
-            AudioSettingsBuilder::new()
-                .sample_rate(crate::MIX_RATE)
-                .channel_count(2)
-                .disabled(!o.audio),
-            ContainerSettingsBuilder::default(),
-            path,
-        )
-        .map_err(|e| path_error(path, e))?;
-        Ok(VideoWriter {
-            encoder: Some(encoder),
-            width: o.width,
-            height: o.height,
-            scratch: Vec::new(),
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.ok_or_else(|| MediaError("no attributes".into()))?;
+            attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)?;
+
+            let out = video_type(
+                o,
+                if o.hevc {
+                    &MFVideoFormat_HEVC
+                } else {
+                    &MFVideoFormat_H264
+                },
+            )?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+            if !o.hevc {
+                out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            }
+            let video = sink.AddStream(&out)?;
+            let input = video_type(o, &MFVideoFormat_RGB32)?;
+            // A positive stride means the top row comes first.
+            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, o.width * 4)?;
+            sink.SetInputMediaType(video, &input, None)?;
+
+            let audio = if o.audio {
+                let stream = sink.AddStream(&sound_type(&MFAudioFormat_AAC, AAC_BYTES_PER_SECOND)?)?;
+                let pcm = sound_type(&MFAudioFormat_PCM, crate::MIX_RATE * PCM_FRAME_BYTES)?;
+                pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, PCM_FRAME_BYTES)?;
+                sink.SetInputMediaType(stream, &pcm, None)?;
+                Some(stream)
+            } else {
+                None
+            };
+            sink.BeginWriting()?;
+            Ok(VideoWriter {
+                sink,
+                video,
+                audio,
+                width: o.width,
+                height: o.height,
+                frame_ticks: (TICKS_PER_SECOND / o.fps.max(1) as u64) as i64,
+                sound_frames: 0,
+            })
+        }
+    }
+
+    /// Hand `len` bytes, filled in by `fill`, to a stream.
+    fn write(&self, stream: u32, len: usize, at: i64, lasts: i64, fill: impl FnOnce(&mut [u8])) -> Result<()> {
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(len as u32)?;
+            let mut ptr: *mut u8 = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None)?;
+            fill(std::slice::from_raw_parts_mut(ptr, len));
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(len as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(at)?;
+            sample.SetSampleDuration(lasts)?;
+            self.sink.WriteSample(stream, &sample)?;
+        }
+        Ok(())
+    }
+
+    /// Check a frame's size, then write it row by row with `copy_row(from, to)`.
+    fn push(&mut self, px: &[u8], stride: usize, t_ms: f64, copy_row: impl Fn(&[u8], &mut [u8])) -> Result<()> {
+        let (row, h) = (self.width as usize * 4, self.height as usize);
+        if stride < row || px.len() < stride * (h - 1) + row {
+            return Err(MediaError(format!(
+                "frame has {} bytes, expected {}",
+                px.len(),
+                row * h
+            )));
+        }
+        let at = (t_ms * TICKS_PER_MS).round() as i64;
+        self.write(self.video, row * h, at, self.frame_ticks, |out| {
+            for (from, to) in px.chunks(stride).zip(out.chunks_mut(row)) {
+                copy_row(&from[..row], to);
+            }
         })
     }
 
     /// Add a frame (RGBA, top row first) shown from `t_ms`.
     pub fn push_rgba(&mut self, rgba: &[u8], t_ms: f64) -> Result<()> {
-        let (w, h) = (self.width as usize, self.height as usize);
-        if rgba.len() != w * h * 4 {
-            return Err(MediaError(format!(
-                "frame has {} bytes, expected {}",
-                rgba.len(),
-                w * h * 4
-            )));
-        }
-        // The encoder takes BGRA with the bottom row first.
-        self.scratch.resize(rgba.len(), 0);
-        let row = w * 4;
-        for y in 0..h {
-            let src = &rgba[y * row..(y + 1) * row];
-            let dst = &mut self.scratch[(h - 1 - y) * row..(h - y) * row];
-            for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+        self.push(rgba, self.width as usize * 4, t_ms, |from, to| {
+            for (d, s) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
                 *d = [s[2], s[1], s[0], s[3]];
             }
-        }
-        let ticks = (t_ms * 10_000.0).round() as i64;
-        let enc = self
-            .encoder
-            .as_mut()
-            .ok_or_else(|| MediaError("writer already finished".into()))?;
-        enc.send_frame_buffer(&self.scratch, ticks)
-            .map_err(|e| MediaError(e.to_string()))
+        })
+    }
+
+    /// Add a frame (BGRA, top row first, `stride` bytes per row) shown from `t_ms`.
+    pub fn push_bgra(&mut self, bgra: &[u8], stride: usize, t_ms: f64) -> Result<()> {
+        self.push(bgra, stride, t_ms, |from, to| to.copy_from_slice(from))
     }
 
     /// Add sound: interleaved stereo at [`crate::MIX_RATE`], following on from the last call.
     pub fn push_audio(&mut self, stereo: &[f32]) -> Result<()> {
-        let mut bytes = Vec::with_capacity(stereo.len() * 2);
-        for s in stereo {
-            bytes.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes());
+        let stream = self
+            .audio
+            .ok_or_else(|| MediaError("this video was opened without sound".into()))?;
+        let ticks = |frames: u64| (frames * TICKS_PER_SECOND / crate::MIX_RATE as u64) as i64;
+        let frames = stereo.len() as u64 / 2;
+        if frames == 0 {
+            return Ok(());
         }
-        let enc = self
-            .encoder
-            .as_mut()
-            .ok_or_else(|| MediaError("writer already finished".into()))?;
-        enc.send_audio_buffer(&bytes, 0).map_err(|e| MediaError(e.to_string()))
+        let at = ticks(self.sound_frames);
+        let lasts = ticks(self.sound_frames + frames) - at;
+        self.write(stream, frames as usize * PCM_FRAME_BYTES as usize, at, lasts, |out| {
+            for (d, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(stereo) {
+                *d = ((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes();
+            }
+        })?;
+        self.sound_frames += frames;
+        Ok(())
     }
 
     /// Flush and close the file.
-    pub fn finish(mut self) -> Result<()> {
-        match self.encoder.take() {
-            Some(enc) => enc.finish().map_err(|e| MediaError(e.to_string())),
-            None => Ok(()),
-        }
+    pub fn finish(self) -> Result<()> {
+        unsafe { self.sink.Finalize()? };
+        Ok(())
     }
 }

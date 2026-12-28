@@ -68,6 +68,8 @@ impl Clip {
 
 pub struct AudioMix {
     clips: Vec<Clip>,
+    /// Sample rate of the mix.
+    rate: u32,
     scratch: Vec<[f32; 2]>,
 }
 
@@ -90,8 +92,17 @@ impl AudioMix {
         }
         Ok(AudioMix {
             clips,
+            rate: MIX_RATE,
             scratch: Vec::new(),
         })
+    }
+
+    /// Mix at another sample rate than [`MIX_RATE`], such as the speakers' own.
+    pub fn at_rate(self, rate: u32) -> AudioMix {
+        AudioMix {
+            rate: rate.max(1),
+            ..self
+        }
     }
 
     /// Where the last track ends on the timeline.
@@ -99,17 +110,17 @@ impl AudioMix {
         self.clips.iter().map(Clip::end_ms).fold(0.0, f64::max)
     }
 
-    /// Fill `out` (interleaved stereo at [`MIX_RATE`]) with the mix starting at `from_ms`.
+    /// Fill `out` (interleaved stereo at the mix's rate) with the mix starting at `from_ms`.
     pub fn render(&mut self, from_ms: f64, out: &mut [f32]) {
         out.fill(0.0);
         let frames = out.len() / 2;
-        let span_ms = frames as f64 * 1000.0 / MIX_RATE as f64;
+        let span_ms = frames as f64 * 1000.0 / self.rate as f64;
         for clip in &mut self.clips {
             if from_ms + span_ms <= clip.start_ms || from_ms >= clip.end_ms() {
                 continue;
             }
             // Source position of the first output frame, then linear interpolation.
-            let step = clip.rate as f64 / MIX_RATE as f64;
+            let step = clip.rate as f64 / self.rate as f64;
             let pos0 = (from_ms - clip.start_ms) / 1000.0 * clip.rate as f64;
             let first = pos0.floor() as i64;
             let need = (frames as f64 * step).ceil() as usize + 2;

@@ -1,0 +1,13 @@
+[package]
+name = "openloom-matte"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Finds the person in a webcam frame, for Open Loom's camera backgrounds"
+
+[dependencies]
+tract-onnx = { version = "0.23.12", default-features = false }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

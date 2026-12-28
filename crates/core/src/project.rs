@@ -11,6 +11,11 @@ pub struct FrameRef {
     pub image: usize,
 }
 
+/// A gap between mouse samples longer than this means the mouse was resting.
+const MOUSE_REST_MS: f64 = 100.0;
+/// Typical spacing of mouse samples during a move.
+const MOUSE_SAMPLE_MS: f64 = 8.0;
+
 /// Mouse position sample, normalised to the recorded area (0..1).
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct MouseSample {
@@ -115,6 +120,71 @@ pub enum Background {
     Solid(usize),
 }
 
+/// How the camera shares the picture with the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraLayout {
+    Hidden,
+    /// A small shape floating over the screen.
+    Bubble,
+    /// The camera fills the canvas and the screen is hidden.
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraShape {
+    Circle,
+    Rounded,
+    Square,
+}
+
+/// What shows behind the person.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CameraBackground {
+    /// The room as filmed.
+    Original,
+    Blur,
+    /// Nothing: the person stands directly on the video.
+    Remove,
+    Gradient(usize),
+    Solid(usize),
+    /// Picture file, inside the project folder or as a full path.
+    Image(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraSettings {
+    pub layout: CameraLayout,
+    pub shape: CameraShape,
+    /// Bubble height, as a share of the shorter canvas side.
+    pub size: f32,
+    /// Bubble centre on the canvas (0..1).
+    pub x: f32,
+    pub y: f32,
+    pub mirror: bool,
+    /// Shadow strength, 0..100.
+    pub shadow: f32,
+    pub background: CameraBackground,
+    /// Strength of [`CameraBackground::Blur`], 0..1.
+    pub blur: f32,
+}
+
+impl Default for CameraSettings {
+    fn default() -> Self {
+        CameraSettings {
+            layout: CameraLayout::Bubble,
+            shape: CameraShape::Circle,
+            size: 0.28,
+            x: 0.12,
+            y: 0.8,
+            mirror: true,
+            shadow: 50.0,
+            background: CameraBackground::Original,
+            blur: 0.6,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -144,6 +214,7 @@ pub struct Settings {
     pub zoom_motion: MotionPreset,
     pub zoom_spring: SpringParams,
     pub motion_blur: bool,
+    pub camera: CameraSettings,
 }
 
 impl Default for Settings {
@@ -174,6 +245,7 @@ impl Default for Settings {
                 damping_ratio: 0.95,
             },
             motion_blur: false,
+            camera: CameraSettings::default(),
         }
     }
 }
@@ -200,6 +272,9 @@ pub struct Project {
     /// Microphone and system sound tracks.
     #[serde(default)]
     pub audio: Vec<AudioClip>,
+    /// Webcam video. One file for the whole recording: it stops while paused, like the clock.
+    #[serde(default)]
+    pub camera: Option<VideoClip>,
     /// JPEG bytes, one per distinct picture.
     #[serde(skip)]
     pub images: Vec<Vec<u8>>,
@@ -224,6 +299,7 @@ impl Project {
             screen: Vec::new(),
             crop: None,
             audio: Vec::new(),
+            camera: None,
             images: Vec::new(),
             folder: None,
         }
@@ -233,7 +309,19 @@ impl Project {
         let last_frame = self.frames.last().map(|f| f.t_ms).unwrap_or(0.0);
         let last_mouse = self.mouse.last().map(|m| m.t_ms).unwrap_or(0.0);
         let last_clip = self.screen.last().map(|c| c.end_ms).unwrap_or(0.0);
-        last_frame.max(last_mouse).max(last_clip).max(1.0)
+        let camera = self.camera.as_ref().map(|c| c.end_ms).unwrap_or(0.0);
+        last_frame.max(last_mouse).max(last_clip).max(camera).max(1.0)
+    }
+
+    /// Time inside the camera file at recording time `t`; `None` without a camera.
+    pub fn camera_time_at(&self, t: f64) -> Option<f64> {
+        let c = self.camera.as_ref()?;
+        Some((t.min(c.end_ms) - c.start_ms).max(0.0))
+    }
+
+    /// Full path of the camera video, once the project has a folder.
+    pub fn camera_path(&self) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(&self.camera.as_ref()?.file))
     }
 
     /// Which screen clip shows at recording time `t`, and the time inside that clip's file.
@@ -282,8 +370,13 @@ impl Project {
         }
         let a = m[i - 1];
         let b = m[i];
-        let span = (b.t_ms - a.t_ms).max(1e-6);
-        let k = ((t - a.t_ms) / span) as f32;
+        // Samples only arrive while the mouse moves, so a long gap means it was resting at `a`.
+        let from = if b.t_ms - a.t_ms > MOUSE_REST_MS {
+            b.t_ms - MOUSE_SAMPLE_MS
+        } else {
+            a.t_ms
+        };
+        let k = ((t - from) / (b.t_ms - from).max(1e-6)).max(0.0) as f32;
         (a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k)
     }
 

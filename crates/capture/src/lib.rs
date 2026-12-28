@@ -25,6 +25,7 @@ use windows_capture::window::Window;
 
 pub mod audio;
 pub mod camera;
+pub mod playback;
 
 /// What to record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,6 +346,16 @@ impl ClockHandle {
     pub fn is_paused(&self) -> bool {
         self.0.is_paused()
     }
+    /// Stop or restart the clock.
+    pub fn set_paused(&self, pause: bool) {
+        if let Ok(mut c) = self.0.clock.lock() {
+            if pause {
+                c.pause();
+            } else {
+                c.resume();
+            }
+        }
+    }
 }
 
 /// A recording in progress. Dropping it without [`ScreenRecording::stop`] abandons the files.
@@ -474,9 +485,7 @@ impl ScreenRecording {
     }
 
     pub fn resume(&self) {
-        if let Ok(mut c) = self.shared.clock.lock() {
-            c.resume();
-        }
+        self.clock().set_paused(false);
     }
 
     /// Stop capturing and finish every file.

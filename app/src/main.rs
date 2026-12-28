@@ -1,18 +1,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bubble;
 mod capture;
 mod editor;
 mod export;
-mod render;
+mod pictures;
 mod sample;
+mod selftest;
 mod theme;
+mod widgets;
 
 use capture::{RecordSettings, Recorder, Target, WinInfo};
+use eframe::egui_wgpu::RenderState;
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use openloom_capture::camera::CameraFeed;
 use openloom_core::project;
+use openloom_media::camera::CameraInfo;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant, SystemTime};
 use theme::*;
+use widgets::picker;
 
 pub const TITLE: &str = "Open Loom";
 
@@ -21,6 +29,7 @@ enum Mode {
     FullScreen,
     Custom,
     Window,
+    Camera,
 }
 
 enum Screen {
@@ -50,6 +59,18 @@ struct App {
     /// Chosen microphone; `None` records none.
     mic: Option<String>,
     system_audio: bool,
+    cameras: Vec<CameraInfo>,
+    /// Chosen camera; `None` records none.
+    camera: Option<CameraInfo>,
+    /// The chosen camera, open and previewing.
+    feed: Option<Arc<CameraFeed>>,
+    /// A camera being opened in the background.
+    opening: Option<mpsc::Receiver<Result<CameraFeed, String>>>,
+    bubble: bubble::Bubble,
+    /// Screen rectangle of the current recording.
+    area_px: Option<(i32, i32, i32, i32)>,
+    logo: egui::TextureHandle,
+    gpu: RenderState,
     windows: Option<Vec<WinInfo>>,
     area: Option<AreaPick>,
     recorder: Option<Recorder>,
@@ -70,8 +91,9 @@ impl App {
         open_sample: bool,
         open: Option<PathBuf>,
         seek_ms: Option<f64>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         theme::apply(&cc.egui_ctx);
+        let gpu = cc.wgpu_render_state.clone().ok_or("no graphics adapter found")?;
         let mut app = App {
             screen: Screen::Home,
             mode: Mode::FullScreen,
@@ -80,6 +102,14 @@ impl App {
             mics: Vec::new(),
             mic: None,
             system_audio: true,
+            cameras: openloom_media::camera::cameras(),
+            camera: None,
+            feed: None,
+            opening: None,
+            bubble: bubble::Bubble::default(),
+            area_px: None,
+            logo: logo(&cc.egui_ctx),
+            gpu,
             windows: None,
             area: None,
             recorder: None,
@@ -109,7 +139,7 @@ impl App {
                 ed.seek(ms);
             }
         }
-        app
+        Ok(app)
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -117,8 +147,51 @@ impl App {
     }
 
     fn open_editor(&mut self, p: project::Project) {
-        self.editor = Some(editor::Editor::new(p));
+        self.editor = Some(editor::Editor::new(p, self.gpu.clone()));
         self.screen = Screen::Editor;
+    }
+
+    // ---------- camera ----------
+
+    /// Open the chosen camera without holding up the window (it can take a second).
+    fn choose_camera(&mut self, camera: Option<CameraInfo>) {
+        self.feed = None;
+        self.opening = None;
+        self.camera = camera;
+        let Some(id) = self.camera.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.opening = Some(rx);
+        std::thread::spawn(move || tx.send(CameraFeed::open(&id)));
+    }
+
+    fn poll_camera(&mut self) {
+        if let Some(r) = self.opening.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.opening = None;
+            match r {
+                Ok(f) => self.feed = Some(Arc::new(f)),
+                Err(e) => {
+                    self.camera = None;
+                    self.toast(format!("Could not open the camera: {e}"));
+                }
+            }
+        }
+        if let Some(e) = self.feed.as_ref().and_then(|f| f.error()) {
+            self.toast(format!("The camera stopped: {e}"));
+            if self.recorder.is_none() {
+                self.choose_camera(None);
+            }
+        }
+    }
+
+    /// The camera floats over the desktop from the moment it is chosen until recording ends.
+    fn show_bubble(&mut self, ctx: &egui::Context) {
+        let wanted = matches!(self.screen, Screen::Home | Screen::Countdown { .. } | Screen::Recording);
+        match self.feed.clone().filter(|_| wanted) {
+            Some(feed) => self.bubble.show(ctx, &feed),
+            None => self.bubble.closed(),
+        }
     }
 
     // ---------- window shape changes ----------
@@ -168,7 +241,7 @@ impl App {
         self.enter_bar_mode(ctx);
         self.screen = Screen::Countdown {
             target,
-            until: Instant::now() + std::time::Duration::from_secs(self.countdown_s as u64),
+            until: Instant::now() + Duration::from_secs(self.countdown_s as u64),
         };
     }
 
@@ -177,6 +250,16 @@ impl App {
             Mode::FullScreen => self.begin(ctx, Target::Screen),
             Mode::Window => self.windows = Some(capture::list_windows()),
             Mode::Custom => self.start_area_pick(ctx),
+            Mode::Camera => {
+                if self.camera.is_none() {
+                    self.choose_camera(self.cameras.first().cloned());
+                }
+                if self.camera.is_some() {
+                    self.begin(ctx, Target::Camera);
+                } else {
+                    self.toast("No camera found.");
+                }
+            }
         }
     }
 
@@ -205,7 +288,17 @@ impl App {
         if let Some(rec) = self.recorder.take() {
             self.restore_geom(ctx);
             match rec.finish() {
-                Ok(p) if !p.screen.is_empty() => {
+                Ok((mut p, warnings)) if !p.screen.is_empty() || p.camera.is_some() => {
+                    for w in warnings {
+                        self.toast(w);
+                    }
+                    let spot = self.bubble.spot.zip(self.area_px);
+                    if let Some((x, y, size)) = spot.and_then(|(s, area)| bubble::place(s, area)) {
+                        let c = &mut p.settings.camera;
+                        (c.x, c.y, c.size) = (x, y, size);
+                    }
+                    // Let go of the camera so its light turns off while editing.
+                    self.choose_camera(None);
                     if let Some(folder) = p.folder.clone() {
                         if let Err(e) = p.save(&folder) {
                             self.toast(format!("Could not save the project: {e}"));
@@ -214,7 +307,7 @@ impl App {
                     self.recent = project::list_projects();
                     self.open_editor(p);
                 }
-                Ok(p) => {
+                Ok((p, _)) => {
                     if let Some(folder) = p.folder {
                         let _ = std::fs::remove_dir_all(folder);
                     }
@@ -229,15 +322,76 @@ impl App {
         }
     }
 
+    /// Redraw only as often as something moves, to leave the processor to the recording.
+    fn schedule_repaint(&self, ctx: &egui::Context) {
+        const CAMERA_FRAME: Duration = Duration::from_millis(16);
+        const CLOCK_TICK: Duration = Duration::from_millis(50);
+        const IDLE: Duration = Duration::from_millis(500);
+        let playing = self.editor.as_ref().is_some_and(|e| e.is_moving());
+        if self.shot.is_some() || (matches!(self.screen, Screen::Editor) && playing) {
+            ctx.request_repaint();
+        } else if self.feed.is_some() {
+            ctx.request_repaint_after(CAMERA_FRAME);
+        } else if self.opening.is_some() || matches!(self.screen, Screen::Countdown { .. } | Screen::Recording) {
+            ctx.request_repaint_after(CLOCK_TICK);
+        } else {
+            ctx.request_repaint_after(IDLE);
+        }
+    }
+
     // ---------- screens ----------
+
+    /// Camera, sound, frame rate and countdown, side by side.
+    fn recording_options(&mut self, ui: &mut egui::Ui) {
+        let caption = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(MUTED));
+        caption(ui, "Camera");
+        let name = self.camera.as_ref().map_or("Off", |c| c.name.as_str()).to_string();
+        let mut chosen = None;
+        picker(ui, "camera", 170.0, name, |ui| {
+            if ui.selectable_label(self.camera.is_none(), "Off").clicked() {
+                chosen = Some(None);
+            }
+            for c in &self.cameras {
+                if ui.selectable_label(self.camera.as_ref() == Some(c), &c.name).clicked() {
+                    chosen = Some(Some(c.clone()));
+                }
+            }
+        });
+        if let Some(c) = chosen {
+            self.choose_camera(c);
+        }
+        ui.separator();
+        caption(ui, "Microphone");
+        let name = self.mic.clone().unwrap_or_else(|| "Off".into());
+        picker(ui, "mic", 170.0, name, |ui| {
+            ui.selectable_value(&mut self.mic, None, "Off");
+            for m in &self.mics {
+                ui.selectable_value(&mut self.mic, Some(m.clone()), m);
+            }
+        });
+        ui.checkbox(&mut self.system_audio, "System sound");
+        ui.separator();
+        caption(ui, "FPS");
+        picker(ui, "fps", 62.0, self.fps.to_string(), |ui| {
+            for f in [30u32, 60, 120] {
+                ui.selectable_value(&mut self.fps, f, f.to_string());
+            }
+        });
+        ui.separator();
+        caption(ui, "Countdown");
+        picker(ui, "countdown", 62.0, format!("{}s", self.countdown_s), |ui| {
+            for s in [0u32, 3, 5] {
+                ui.selectable_value(&mut self.countdown_s, s, format!("{s}s"));
+            }
+        });
+    }
 
     fn home(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(BG).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    logo(ui.painter(), r.center(), 14.0);
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(34.0, 34.0)));
                     ui.label(RichText::new(TITLE).size(20.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Open project…").clicked() {
@@ -264,9 +418,9 @@ impl App {
                 ui.add_space(22.0);
 
                 // Mode tiles
-                let tile = vec2(220.0, 170.0);
-                let gap = 26.0;
-                let total = tile.x * 3.0 + gap * 2.0;
+                let tile = vec2(200.0, 160.0);
+                let gap = 20.0;
+                let total = tile.x * 4.0 + gap * 3.0;
                 let start_x = ui.max_rect().center().x - total / 2.0;
                 let top = ui.cursor().min.y;
                 let mut clicked = None;
@@ -274,6 +428,7 @@ impl App {
                     (Mode::FullScreen, "Full Screen"),
                     (Mode::Custom, "Custom"),
                     (Mode::Window, "Window"),
+                    (Mode::Camera, "Camera Only"),
                 ]
                 .into_iter()
                 .enumerate()
@@ -320,40 +475,9 @@ impl App {
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(egui::Margin::symmetric(18, 12))
                         .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                source_chip(ui, "Camera", "None");
-                                ui.label(RichText::new("Microphone").color(MUTED));
-                                egui::ComboBox::from_id_salt("mic")
-                                    .width(180.0)
-                                    .selected_text(self.mic.clone().unwrap_or_else(|| "Off".into()))
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut self.mic, None, "Off");
-                                        for m in self.mics.clone() {
-                                            ui.selectable_value(&mut self.mic, Some(m.clone()), m);
-                                        }
-                                    });
-                                ui.checkbox(&mut self.system_audio, "System sound");
-                                ui.separator();
-                                ui.label(RichText::new("FPS").color(MUTED));
-                                egui::ComboBox::from_id_salt("fps")
-                                    .width(56.0)
-                                    .selected_text(self.fps.to_string())
-                                    .show_ui(ui, |ui| {
-                                        for f in [30u32, 60, 120] {
-                                            ui.selectable_value(&mut self.fps, f, f.to_string());
-                                        }
-                                    });
-                                ui.separator();
-                                ui.label(RichText::new("Countdown").color(MUTED));
-                                egui::ComboBox::from_id_salt("countdown")
-                                    .width(64.0)
-                                    .selected_text(format!("{}s", self.countdown_s))
-                                    .show_ui(ui, |ui| {
-                                        for s in [0u32, 3, 5] {
-                                            ui.selectable_value(&mut self.countdown_s, s, format!("{s}s"));
-                                        }
-                                    });
-                            });
+                            let row = egui::Layout::left_to_right(egui::Align::Center);
+                            let size = vec2(ui.available_width(), 28.0);
+                            ui.allocate_ui_with_layout(size, row, |ui| self.recording_options(ui));
                         });
                     ui.add_space(18.0);
                     let rec = ui.add_sized(
@@ -616,11 +740,14 @@ impl App {
             return;
         }
         if let Screen::Countdown { target, .. } = self.screen {
-            if counting.map(|d| d.is_zero()).unwrap_or(false) {
+            // A camera that is still starting up holds the recording back rather than being left out.
+            if self.opening.is_none() && counting.map(|d| d.is_zero()).unwrap_or(false) {
+                self.area_px = capture::target_rect(target);
                 let settings = RecordSettings {
                     fps: self.fps,
                     microphone: self.mic.clone().map(Some),
                     system_audio: self.system_audio,
+                    camera: self.feed.clone(),
                 };
                 match Recorder::start(target, &settings, recording_name()) {
                     Ok(r) => {
@@ -658,6 +785,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frames += 1;
+        self.poll_camera();
         if self.pending_bar {
             // The bar exists now; keep it out of the recording.
             capture::exclude_from_capture(TITLE, true);
@@ -679,6 +807,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.show_bubble(ctx);
         if let Some((msg, at)) = &self.toast {
             if at.elapsed().as_secs_f32() < 4.0 {
                 egui::Area::new(egui::Id::new("toast"))
@@ -718,20 +847,15 @@ impl eframe::App for App {
                 std::process::exit(0);
             }
         }
-        ctx.request_repaint();
+        self.schedule_repaint(ctx);
     }
 }
 
-fn logo(p: &egui::Painter, c: Pos2, r: f32) {
-    p.circle_stroke(c, r, Stroke::new(3.0_f32, ACCENT));
-    p.circle_stroke(c, r * 0.55, Stroke::new(2.5_f32, ZOOM));
-    p.circle_filled(c, r * 0.2, ACCENT_2);
-}
-
-fn source_chip(ui: &mut egui::Ui, label: &str, value: &str) {
-    ui.label(RichText::new(label).color(MUTED));
-    ui.add_enabled(false, egui::Button::new(value))
-        .on_disabled_hover_text("Not in this version yet.");
+fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let img = window_icon()
+        .map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba))
+        .unwrap_or_else(|| egui::ColorImage::new([1, 1], ACCENT));
+    ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
 }
 
 fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
@@ -783,6 +907,17 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
             }
             p.circle_filled(s.center(), 6.0, c);
         }
+        Mode::Camera => {
+            // Head and shoulders in a round bubble.
+            let c0 = r.center();
+            p.circle_stroke(c0, 32.0, st);
+            p.circle_stroke(c0 - vec2(0.0, 9.0), 9.0, st);
+            let shoulder = |i: i32| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                c0 + vec2(17.0 * a.cos(), 22.0 + 15.0 * a.sin())
+            };
+            p.add(egui::Shape::line((0..=12).map(shoulder).collect(), st));
+        }
         Mode::Window => {
             p.rect_stroke(r, CornerRadius::same(6), st, StrokeKind::Inside);
             p.line_segment(
@@ -819,75 +954,6 @@ fn recording_name() -> String {
         rem % 3600 / 60,
         rem % 60
     )
-}
-
-fn selftest_record(keep: bool) -> bool {
-    let name = format!("selftest-{}", std::process::id());
-    let settings = RecordSettings {
-        fps: 60,
-        microphone: None,
-        system_audio: true,
-    };
-    let rec = match Recorder::start(Target::Screen, &settings, name) {
-        Ok(r) => r,
-        Err(e) => {
-            println!("FAIL start: {e}");
-            return false;
-        }
-    };
-    std::thread::sleep(std::time::Duration::from_millis(3000));
-    let captured = rec.frames();
-    let p = match rec.finish() {
-        Ok(p) => p,
-        Err(e) => {
-            println!("FAIL finish: {e}");
-            return false;
-        }
-    };
-    let folder = p.folder.clone().unwrap_or_default();
-    let mut ok = !p.screen.is_empty();
-    for i in 0..p.screen.len() {
-        let path = p.clip_path(i).unwrap_or_default();
-        match openloom_media::VideoReader::open(&path) {
-            Ok(mut r) => {
-                let mut n = 0u32;
-                while let Ok(Some(_)) = r.next_frame() {
-                    n += 1;
-                }
-                let c = &p.screen[i];
-                let expected = (c.end_ms - c.start_ms) / 1000.0 * 60.0;
-                let fps = n as f64 / ((c.end_ms - c.start_ms) / 1000.0);
-                let good = (n as f64 - expected).abs() <= 6.0 && r.size() == (p.width, p.height);
-                ok &= good;
-                println!(
-                    "{} {}: {}x{} {n} frames in {:.0} ms = {fps:.1} fps",
-                    if good { "ok  " } else { "FAIL" },
-                    c.file,
-                    r.size().0,
-                    r.size().1,
-                    c.end_ms - c.start_ms
-                );
-            }
-            Err(e) => {
-                ok = false;
-                println!("FAIL open {}: {e}", path.display());
-            }
-        }
-    }
-    println!("captured {captured} new frames; mouse samples {}", p.mouse.len());
-    for a in &p.audio {
-        println!("audio {:?} {}: {:.0}..{:.0} ms", a.kind, a.file, a.start_ms, a.end_ms);
-    }
-    if keep {
-        if let Err(e) = p.save(&folder) {
-            println!("FAIL save: {e}");
-            return false;
-        }
-        println!("kept {}", folder.display());
-    } else {
-        let _ = std::fs::remove_dir_all(folder);
-    }
-    ok
 }
 
 fn window_icon() -> Option<egui::IconData> {
@@ -931,49 +997,13 @@ fn main() -> eframe::Result<()> {
         .and_then(|i| args.get(i + 1))
         .and_then(|s| s.parse::<f64>().ok());
 
-    // Developer check: record the screen for 2 s without a window, save, and report.
-    if args.iter().any(|a| a == "--selftest-export") {
-        let dir = std::env::temp_dir().join("open-loom-selftest-export");
-        let _ = std::fs::create_dir_all(&dir);
-        for (fmt, ext) in [(export::Format::Mp4, "mp4"), (export::Format::Gif, "gif")] {
-            let mut p = sample::sample_project();
-            p.trim_end = 3000.0;
-            let job = export::start(
-                p,
-                export::Options {
-                    format: fmt,
-                    resolution: 3,
-                    fps: 15,
-                    quality: export::Quality::Medium,
-                    path: dir.join(format!("t.{ext}")),
-                },
-            );
-            let t0 = Instant::now();
-            loop {
-                let r = job.status.lock().ok().and_then(|s| s.result.clone());
-                if let Some(r) = r {
-                    let size = r
-                        .as_ref()
-                        .ok()
-                        .and_then(|p| std::fs::metadata(p).ok())
-                        .map(|m| m.len())
-                        .unwrap_or(0);
-                    println!(
-                        "{ext}: {:?} bytes={size} secs={:.1}",
-                        r.map(|_| "ok"),
-                        t0.elapsed().as_secs_f32()
-                    );
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        return Ok(());
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--selftest-export") {
+        std::process::exit(if selftest::export() { 0 } else { 1 });
     }
-    // Developer check: record the main display for 3 s at 60 fps and verify the video file.
-    if args.iter().any(|a| a == "--selftest-record") {
-        let ok = selftest_record(args.iter().any(|a| a == "--keep"));
+    if has("--selftest-record") {
+        let fps = if has("--120") { 120 } else { 60 };
+        let ok = selftest::record(has("--keep"), has("--camera"), fps);
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -999,6 +1029,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, open, seek_ms)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, shot, open_sample, open, seek_ms)?))),
     )
 }

@@ -161,3 +161,34 @@ fn the_first_camera_delivers_frames() {
     );
     assert!(n >= 10, "{n} frames in a second");
 }
+
+/// Small and large videos use different colour formulas; both must come back unchanged.
+#[test]
+fn colours_survive_at_every_size() {
+    let colours = [
+        [200, 60, 40, 255],
+        [40, 180, 70, 255],
+        [50, 70, 210, 255],
+        [128, 128, 128, 255],
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (w, h) in [(322u32, 242u32), (1280, 720), (1920, 1080)] {
+        let path = dir.path().join(format!("{h}.mp4"));
+        // Four vertical bars.
+        let row: Vec<u8> = (0..w).flat_map(|x| colours[(x * 4 / w) as usize]).collect();
+        let px = row.repeat(h as usize);
+        let mut out = VideoWriter::create(&path, WriterOptions::new(w, h, FPS)).unwrap();
+        (0..5).for_each(|i| out.push_rgba(&px, i as f64 * 1000.0 / FPS as f64).unwrap());
+        out.finish().unwrap();
+
+        let f = VideoReader::open(&path).unwrap().next_frame().unwrap().unwrap();
+        assert_eq!((f.width, f.height), (w, h));
+        for (i, want) in colours.iter().enumerate() {
+            for y in [2, h - 3] {
+                let got = pixel(&f, (w * (2 * i as u32 + 1)) / 8, y);
+                let off = got.iter().zip(want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(off <= 8, "{w}x{h} bar {i} row {y}: {got:?} instead of {want:?}");
+            }
+        }
+    }
+}

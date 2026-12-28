@@ -6,7 +6,7 @@ logs=$(mktemp -d)
 jobs=$(( ($(nproc 2>/dev/null || echo 4) + 1) / 2 ))
 
 cargo fmt --all -- --check >"$logs/fmt" 2>&1 & fmt=$!
-CARGO_TARGET_DIR=target/clippy cargo clippy -j "$jobs" --workspace --all-targets -- -D warnings >"$logs/clippy" 2>&1 & clippy=$!
+CARGO_TARGET_DIR=target/clippy cargo clippy --profile lint -j "$jobs" --workspace --all-targets -- -D warnings >"$logs/clippy" 2>&1 & clippy=$!
 cargo test -j "$jobs" --workspace >"$logs/test" 2>&1 & test=$!
 
 failed=0

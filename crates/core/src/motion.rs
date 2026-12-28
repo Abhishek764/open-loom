@@ -7,8 +7,9 @@
 use crate::project::Project;
 use serde::{Deserialize, Serialize};
 
-/// Precompute step for the motion track, in milliseconds (one 60 fps frame).
-pub const STEP_MS: f64 = 1000.0 / 60.0;
+/// Precompute step for the motion track, in milliseconds (one 120 fps frame).
+/// Times between steps are interpolated, so any frame rate plays evenly.
+pub const STEP_MS: f64 = 1000.0 / 120.0;
 /// Longest integration step. Larger steps are split so fast springs stay stable.
 const MAX_SUBSTEP_S: f32 = 0.004;
 
@@ -127,23 +128,48 @@ pub struct MotionTrack {
 }
 
 impl MotionTrack {
-    fn index(&self, t: f64) -> usize {
-        ((t / STEP_MS).round().max(0.0) as usize).min(self.cursor.len().saturating_sub(1))
+    /// The two steps around time `t` and how far between them it lies.
+    fn around(&self, t: f64) -> (usize, usize, f32) {
+        let last = self.cursor.len().saturating_sub(1);
+        let pos = (t / STEP_MS).clamp(0.0, last as f64);
+        let i = pos as usize;
+        (i, (i + 1).min(last), (pos - i as f64) as f32)
     }
     pub fn cursor_at(&self, t: f64) -> (f32, f32) {
-        self.cursor.get(self.index(t)).copied().unwrap_or((0.5, 0.5))
+        let (i, j, k) = self.around(t);
+        match (self.cursor.get(i), self.cursor.get(j)) {
+            (Some(a), Some(b)) => (lerp(a.0, b.0, k), lerp(a.1, b.1, k)),
+            _ => (0.5, 0.5),
+        }
     }
     pub fn camera_at(&self, t: f64) -> CameraState {
-        self.camera.get(self.index(t)).copied().unwrap_or(CameraState {
-            scale: 1.0,
-            cx: 0.5,
-            cy: 0.5,
-            speed: 0.0,
-        })
+        let (i, j, k) = self.around(t);
+        match (self.camera.get(i), self.camera.get(j)) {
+            (Some(a), Some(b)) => CameraState {
+                scale: lerp(a.scale, b.scale, k),
+                cx: lerp(a.cx, b.cx, k),
+                cy: lerp(a.cy, b.cy, k),
+                speed: lerp(a.speed, b.speed, k),
+            },
+            _ => CameraState {
+                scale: 1.0,
+                cx: 0.5,
+                cy: 0.5,
+                speed: 0.0,
+            },
+        }
     }
     pub fn cursor_alpha_at(&self, t: f64) -> f32 {
-        self.cursor_alpha.get(self.index(t)).copied().unwrap_or(1.0)
+        let (i, j, k) = self.around(t);
+        match (self.cursor_alpha.get(i), self.cursor_alpha.get(j)) {
+            (Some(a), Some(b)) => lerp(*a, *b, k),
+            _ => 1.0,
+        }
     }
+}
+
+fn lerp(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
 }
 
 /// Keep the zoomed view inside the frame.
@@ -154,6 +180,9 @@ pub fn clamp_center(c: f32, scale: f32) -> f32 {
 
 /// Part of the zoomed view's half-size the cursor may roam before the camera follows.
 const FOLLOW_FREE_ZONE: f32 = 0.55;
+
+/// Time constant of the idle cursor's fade, in seconds.
+const CURSOR_FADE_S: f32 = 0.075;
 
 pub fn compute(project: &Project) -> MotionTrack {
     let s = &project.settings;
@@ -200,7 +229,7 @@ pub fn compute(project: &Project) -> MotionTrack {
 
         let idle = s.hide_idle_cursor && (t - last_move_t) / 1000.0 > s.idle_hide_s as f64;
         let target_a = if idle { 0.0 } else { 1.0 };
-        alpha += (target_a - alpha) * 0.2;
+        alpha += (target_a - alpha) * (1.0 - (-dt / CURSOR_FADE_S).exp());
         cursor_alpha.push(alpha);
 
         let seg = project

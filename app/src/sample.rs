@@ -1,16 +1,34 @@
 //! A built-in sample recording (drawn, not captured) so the editor can be tried at once.
 
 use openloom_core::project::{auto_zooms, Click, FrameRef, MouseSample, Project};
-use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect, Transform};
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Transform};
 
 const W: u32 = 1600;
 const H: u32 = 900;
+
+/// A rounded rectangle path.
+fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
 
 fn rect(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: u32) {
     let mut paint = Paint::default();
     paint.set_color(Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255));
     paint.anti_alias = true;
-    if let Some(path) = crate::render::rrect(x, y, w, h, 6.0) {
+    if let Some(path) = rrect(x, y, w, h, 6.0) {
         p.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     } else if let Some(r) = Rect::from_xywh(x, y, w, h) {
         p.fill_rect(r, &paint, Transform::identity(), None);

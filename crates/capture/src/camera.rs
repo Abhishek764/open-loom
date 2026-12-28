@@ -48,7 +48,7 @@ pub struct CameraFeed {
 }
 
 impl CameraFeed {
-    /// Open camera `id` (from `openloom_media::camera::cameras`) at about 720p30.
+    /// Open camera `id` (from `openloom_media::camera::cameras`) at about 720p, up to 60 fps.
     pub fn open(id: &str) -> Result<CameraFeed, String> {
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -57,7 +57,7 @@ impl CameraFeed {
         let (st, sp) = (state.clone(), stop.clone());
         // Media Foundation objects stay on the thread that created them.
         let thread = std::thread::spawn(move || {
-            let mut cam = match CameraReader::open(&id, 720, 30) {
+            let mut cam = match CameraReader::open(&id, 720, 60) {
                 Ok(c) => c,
                 Err(e) => {
                     let _ = ready_tx.send(Err(e.to_string()));

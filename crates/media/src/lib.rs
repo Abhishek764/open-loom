@@ -9,6 +9,7 @@ pub mod camera;
 mod mix;
 mod reader;
 mod writer;
+mod yuv;
 
 pub use mix::{AudioInput, AudioMix, MIX_RATE};
 pub use reader::VideoReader;

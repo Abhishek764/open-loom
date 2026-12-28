@@ -132,3 +132,27 @@ fn zoom_segments_stay_inside_the_recording() {
     let segs = auto_zooms(&[click(100.0), click(9_900.0)], 10_000.0, 2.0);
     assert!(segs.iter().all(|s| s.start_ms >= 0.0 && s.end_ms <= 10_000.0));
 }
+
+#[test]
+fn at_120_fps_every_frame_of_a_move_is_a_new_position() {
+    // Mouse events every 8 ms, as the hook delivers them.
+    let events: Vec<_> = (0..=125)
+        .map(|i| (i as f64 * 8.0, 0.1 + 0.8 * i as f32 / 125.0, 0.5))
+        .collect();
+    let mut p = project_with_mouse(&events);
+    p.settings.smooth_cursor = false;
+    let m = motion::compute(&p);
+    // A steady 0.8-wide move over one second: each 1/120 s frame advances the same distance.
+    let xs: Vec<f32> = (12..108).map(|i| m.cursor_at(i as f64 * 1000.0 / 120.0).0).collect();
+    for w in xs.windows(2) {
+        assert!((w[1] - w[0] - 0.8 / 120.0).abs() < 2e-4, "uneven step {}", w[1] - w[0]);
+    }
+}
+
+#[test]
+fn a_resting_mouse_stays_put_until_it_really_moves() {
+    // The mouse hook only reports movement, so a rest is a long gap between two samples.
+    let p = project_with_mouse(&[(0.0, 0.2, 0.2), (3000.0, 0.4, 0.4), (3008.0, 0.41, 0.41)]);
+    assert_eq!(p.raw_mouse_at(1500.0), (0.2, 0.2));
+    assert_eq!(p.raw_mouse_at(3000.0), (0.4, 0.4));
+}

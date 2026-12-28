@@ -1,18 +1,27 @@
 //! The editor: live preview, settings panels, timeline with trim and zoom segments, export.
 
 use crate::export::{self, Format, Quality};
-use crate::render::{self, FrameCache, GRADIENTS, RATIOS, SOLIDS};
+use crate::pictures::{self, Live};
 use crate::theme::*;
+use crate::widgets::{labeled_slider, swatches};
+use eframe::egui_wgpu::{wgpu, RenderState};
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use openloom_capture::playback::Playback;
+use openloom_compositor::{self as compositor, Compositor, GRADIENTS, RATIOS, SOLIDS};
 use openloom_core::motion::{self, MotionPreset, MotionTrack, SpringParams};
-use openloom_core::project::{auto_zooms, Background, ClickEffect, Project, ZoomSegment};
+use openloom_core::project::{
+    auto_zooms, AudioKind, Background, CameraBackground, CameraLayout, CameraShape, ClickEffect, Project, ZoomSegment,
+};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Background,
+    Camera,
     Cursor,
     Animations,
+    Sound,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -35,13 +44,30 @@ struct ExportDialog {
     folder: std::path::PathBuf,
 }
 
+/// How long the preview keeps redrawing after the last change, so late pictures appear.
+const SETTLE_MS: f32 = 400.0;
+/// Highest preview, in pixels.
+const MAX_PREVIEW: u32 = 1440;
+
 pub struct Editor {
     project: Project,
+    /// Copy of the project the decoder reads, renewed when settings change.
+    shared: Arc<Project>,
     motion: MotionTrack,
     key: String,
-    cache: FrameCache,
-    tex: Option<egui::TextureHandle>,
-    shown: Option<(f64, String, [usize; 2])>,
+    gpu: RenderState,
+    compositor: Compositor,
+    live: Option<Live>,
+    tex: Option<egui::TextureId>,
+    /// Time, settings and size of the picture on show.
+    shown: Option<(f64, String, (u32, u32))>,
+    changed_at: Instant,
+    /// Background picture loaded into the compositor.
+    backdrop: Option<String>,
+    moving_camera: Option<egui::Vec2>,
+    sound: Option<Playback>,
+    /// Reading problems already shown.
+    reported: Vec<String>,
     t: f64,
     playing: bool,
     last_tick: Instant,
@@ -53,6 +79,14 @@ pub struct Editor {
     dialog: Option<ExportDialog>,
     job: Option<export::Job>,
     message: Option<String>,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if let Some(id) = self.tex.take() {
+            self.gpu.renderer.write().free_texture(&id);
+        }
+    }
 }
 
 fn key_of(p: &Project) -> String {
@@ -67,21 +101,33 @@ fn fmt_time(ms: f64) -> String {
 }
 
 impl Editor {
-    pub fn new(project: Project) -> Self {
+    pub fn new(project: Project, gpu: RenderState) -> Self {
         let motion = motion::compute(&project);
         let key = key_of(&project);
         let t = project.trim_start;
         Editor {
+            shared: Arc::new(project.clone()),
+            tab: if project.camera.is_some() {
+                Tab::Camera
+            } else {
+                Tab::Background
+            },
             project,
             motion,
             key,
-            cache: FrameCache::default(),
+            compositor: Compositor::new(gpu.device.clone(), gpu.queue.clone()),
+            gpu,
+            live: None,
             tex: None,
             shown: None,
+            changed_at: Instant::now(),
+            backdrop: None,
+            moving_camera: None,
+            sound: None,
+            reported: Vec::new(),
             t,
             playing: false,
             last_tick: Instant::now(),
-            tab: Tab::Background,
             selected: None,
             manual_pick: false,
             px_per_s: None,
@@ -96,10 +142,23 @@ impl Editor {
         self.t = ms.clamp(self.project.trim_start, self.project.trim_end);
     }
 
-    fn save(&mut self) {
-        if let Some(folder) = self.project.folder.clone() {
-            let _ = self.project.save(&folder);
+    /// Save the project; returns false (with a message) when that failed.
+    fn save(&mut self) -> bool {
+        let Some(folder) = self.project.folder.clone() else {
+            return true;
+        };
+        match self.project.save(&folder) {
+            Ok(()) => true,
+            Err(e) => {
+                self.message = Some(format!("Could not save the project: {e}"));
+                false
+            }
         }
+    }
+
+    /// True while the preview needs redrawing on every screen refresh.
+    pub fn is_moving(&self) -> bool {
+        self.playing || self.job.is_some() || self.changed_at.elapsed().as_secs_f32() * 1000.0 < SETTLE_MS
     }
 
     /// Returns true when the person wants to go back to the recorder.
@@ -116,6 +175,9 @@ impl Editor {
                 self.playing = false;
             }
         }
+        if !self.playing {
+            self.sound = None;
+        }
         let typing = ctx.wants_keyboard_input();
         if !typing && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
             self.toggle_play();
@@ -131,6 +193,7 @@ impl Editor {
         let k = key_of(&self.project);
         if k != self.key {
             self.motion = motion::compute(&self.project);
+            self.shared = Arc::new(self.project.clone());
             self.key = k;
         }
 
@@ -145,8 +208,7 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if ui.button("+ New Recording").clicked() {
-                        self.save();
-                        back = true;
+                        back = self.save();
                     }
                     ui.separator();
                     ui.label(RichText::new(&self.project.name).strong());
@@ -160,8 +222,7 @@ impl Editor {
                         if exp.clicked() && self.job.is_none() {
                             self.open_export_dialog();
                         }
-                        if self.project.folder.is_some() && ui.button("Save").clicked() {
-                            self.save();
+                        if self.project.folder.is_some() && ui.button("Save").clicked() && self.save() {
                             self.message = Some("Project saved.".into());
                         }
                     });
@@ -182,10 +243,14 @@ impl Editor {
                     self.zoom_panel(ui);
                 } else {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 3.0;
                         for (t, label) in [
-                            (Tab::Background, "Background"),
+                            (Tab::Background, "Canvas"),
+                            (Tab::Camera, "Camera"),
                             (Tab::Cursor, "Cursor"),
-                            (Tab::Animations, "Animations"),
+                            (Tab::Animations, "Motion"),
+                            (Tab::Sound, "Sound"),
                         ] {
                             if ui
                                 .selectable_label(self.tab == t, RichText::new(label).size(14.0))
@@ -198,8 +263,10 @@ impl Editor {
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                         Tab::Background => self.background_panel(ui),
+                        Tab::Camera => self.camera_panel(ui),
                         Tab::Cursor => self.cursor_panel(ui),
                         Tab::Animations => self.motion_panel(ui),
+                        Tab::Sound => self.sound_panel(ui),
                     });
                 }
             });
@@ -228,14 +295,29 @@ impl Editor {
             self.t = self.project.trim_start;
         }
         self.playing = !self.playing;
+        self.sound = None;
+        if self.playing {
+            self.start_sound();
+        }
         self.last_tick = Instant::now();
+    }
+
+    fn start_sound(&mut self) {
+        let inputs = export::audio_inputs(&self.project);
+        if inputs.is_empty() {
+            return;
+        }
+        match Playback::start(inputs, self.t) {
+            Ok(p) => self.sound = Some(p),
+            Err(e) => self.message = Some(format!("Could not play the sound: {e}")),
+        }
     }
 
     // ---------------- preview ----------------
 
     fn preview(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_rect_before_wrap();
-        let aspect = render::canvas_aspect(&self.project);
+        let aspect = compositor::canvas_aspect(&self.project);
         let (w, h) = if avail.width() / avail.height().max(1.0) > aspect {
             (avail.height() * aspect, avail.height())
         } else {
@@ -243,27 +325,20 @@ impl Editor {
         };
         let rect = Rect::from_center_size(avail.center(), vec2(w, h));
         let ppp = ui.ctx().pixels_per_point();
-        let px_h = ((h * ppp) as u32).clamp(64, 1080);
-        let (cw, ch) = render::canvas_size(&self.project, px_h);
-        let want = (self.t, self.key.clone(), [cw as usize, ch as usize]);
-        if self.shown.as_ref() != Some(&want) {
-            if let Some(pix) = render::render(&self.project, &self.motion, &mut self.cache, self.t, cw, ch) {
-                let img = egui::ColorImage::from_rgba_premultiplied([cw as usize, ch as usize], pix.data());
-                match &mut self.tex {
-                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                    None => self.tex = Some(ui.ctx().load_texture("preview", img, egui::TextureOptions::LINEAR)),
-                }
-                self.shown = Some(want);
-            }
-        }
-        let resp = ui.allocate_rect(rect, Sense::click());
-        if let Some(t) = &self.tex {
+        let px_h = ((h * ppp) as u32).clamp(64, MAX_PREVIEW);
+        let size = compositor::canvas_size(&self.project, px_h);
+        self.draw_preview(ui.ctx(), size);
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        if let Some(id) = self.tex {
             ui.painter().image(
-                t.id(),
+                id,
                 rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+        if !self.manual_pick {
+            self.drag_camera(ui, rect, &resp);
         }
         if self.manual_pick {
             ui.painter().rect_stroke(
@@ -282,7 +357,7 @@ impl Editor {
             if resp.clicked() {
                 if let (Some(pos), Some(i)) = (resp.interact_pointer_pos(), self.selected) {
                     // Map the click back through layout and current camera to the recording.
-                    let l = render::layout(&self.project, rect.width(), rect.height());
+                    let l = compositor::layout(&self.project, rect.width(), rect.height());
                     let cam = self.motion.camera_at(self.t);
                     let fx = ((pos.x - rect.min.x - l.x) / l.w).clamp(0.0, 1.0);
                     let fy = ((pos.y - rect.min.y - l.y) / l.h).clamp(0.0, 1.0);
@@ -297,7 +372,217 @@ impl Editor {
         }
     }
 
+    /// Bring the preview picture up to date for the current time and settings.
+    fn draw_preview(&mut self, ctx: &egui::Context, size: (u32, u32)) {
+        self.load_backdrop();
+        let live = self.live.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            Live::new(move || ctx.request_repaint())
+        });
+        let want = (self.t, self.key.clone(), size);
+        let changed = self.shown.as_ref() != Some(&want);
+        if changed {
+            live.want(&self.shared, self.t);
+            self.changed_at = Instant::now();
+        }
+        if let Some(e) = live.problem().filter(|e| !self.reported.contains(e)) {
+            self.reported.push(e.clone());
+            self.message = Some(e);
+        }
+        let update = live.take();
+        if let Some(u) = &update {
+            u.apply(&mut self.compositor);
+        }
+        if !changed && update.is_none() {
+            return;
+        }
+        if let Some(view) = self.compositor.draw(&self.project, &self.motion, self.t, size) {
+            let (device, filter) = (&self.gpu.device, wgpu::FilterMode::Linear);
+            let mut renderer = self.gpu.renderer.write();
+            match self.tex {
+                Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &view, filter, id),
+                None => self.tex = Some(renderer.register_native_texture(device, &view, filter)),
+            }
+        }
+        self.shown = Some(want);
+    }
+
+    fn load_backdrop(&mut self) {
+        let CameraBackground::Image(file) = &self.project.settings.camera.background else {
+            return;
+        };
+        if self.backdrop.as_ref() == Some(file) {
+            return;
+        }
+        self.backdrop = Some(file.clone());
+        self.shown = None;
+        match pictures::load_backdrop(&self.project, self.compositor.max_side()) {
+            Some(Ok(img)) => self.compositor.set_backdrop(img.width(), img.height(), &img),
+            Some(Err(e)) => self.message = Some(e),
+            None => {}
+        }
+    }
+
+    /// Drag the camera bubble around the preview.
+    fn drag_camera(&mut self, ui: &egui::Ui, rect: Rect, resp: &egui::Response) {
+        let c = &self.project.settings.camera;
+        let Some((w, h)) = self
+            .compositor
+            .camera_size()
+            .filter(|_| c.layout == CameraLayout::Bubble)
+        else {
+            return;
+        };
+        let aspect = w as f32 / h.max(1) as f32;
+        let Some(l) = compositor::camera_layout(c, aspect, rect.width(), rect.height()) else {
+            return;
+        };
+        let bubble = Rect::from_min_size(rect.min + vec2(l.x, l.y), vec2(l.w, l.h));
+        if resp.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.moving_camera = from.filter(|p| bubble.contains(*p)).map(|p| p - bubble.center());
+        }
+        if resp.drag_stopped() {
+            self.moving_camera = None;
+        }
+        if let (Some(grab), Some(pos)) = (self.moving_camera, resp.interact_pointer_pos()) {
+            let centre = pos - grab - rect.min;
+            let c = &mut self.project.settings.camera;
+            c.x = (centre.x / rect.width()).clamp(0.0, 1.0);
+            c.y = (centre.y / rect.height()).clamp(0.0, 1.0);
+        }
+        if self.moving_camera.is_some() || resp.hover_pos().is_some_and(|p| bubble.contains(p)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+
     // ---------------- side panels ----------------
+
+    fn camera_panel(&mut self, ui: &mut egui::Ui) {
+        if self.project.camera.is_none() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("This recording has no camera. Choose one on the start screen before recording.")
+                    .color(MUTED),
+            );
+            return;
+        }
+        let has_screen = !self.project.screen.is_empty();
+        let c = &mut self.project.settings.camera;
+        if has_screen {
+            section(ui, "Layout");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut c.layout, CameraLayout::Bubble, "Bubble");
+                ui.selectable_value(&mut c.layout, CameraLayout::Full, "Full camera");
+                ui.selectable_value(&mut c.layout, CameraLayout::Hidden, "Hidden");
+            });
+        }
+        if c.layout == CameraLayout::Hidden {
+            return;
+        }
+        ui.checkbox(&mut c.mirror, "Mirror");
+        let mut pick_file = false;
+        section(ui, "Behind you");
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut c.background, CameraBackground::Original, "My room");
+            ui.selectable_value(&mut c.background, CameraBackground::Blur, "Blur");
+            ui.selectable_value(&mut c.background, CameraBackground::Remove, "Cut out")
+                .on_hover_text("Only you, standing on the video");
+            let is_image = matches!(c.background, CameraBackground::Image(_));
+            pick_file = ui.selectable_label(is_image, "Picture…").clicked();
+        });
+        if c.background == CameraBackground::Blur {
+            labeled_slider(ui, "Blur", &mut c.blur, 0.0..=1.0, 0.6);
+        }
+        let current = c.background.clone();
+        let picked = swatches(
+            ui,
+            GRADIENTS.len(),
+            |i| GRADIENTS[i].1,
+            |i| current == CameraBackground::Gradient(i),
+        );
+        if let Some(i) = picked {
+            c.background = CameraBackground::Gradient(i);
+        }
+        let picked = swatches(
+            ui,
+            SOLIDS.len(),
+            |i| [SOLIDS[i]; 2],
+            |i| current == CameraBackground::Solid(i),
+        );
+        if let Some(i) = picked {
+            c.background = CameraBackground::Solid(i);
+        }
+        if c.layout == CameraLayout::Bubble {
+            section(ui, "Bubble");
+            if c.background != CameraBackground::Remove {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut c.shape, CameraShape::Circle, "Circle");
+                    ui.selectable_value(&mut c.shape, CameraShape::Rounded, "Rounded");
+                    ui.selectable_value(&mut c.shape, CameraShape::Square, "Square");
+                });
+                labeled_slider(ui, "Shadow", &mut c.shadow, 0.0..=100.0, 50.0);
+            }
+            labeled_slider(ui, "Size", &mut c.size, 0.1..=1.0, 0.28);
+            ui.label(
+                RichText::new("Drag the camera in the preview to move it.")
+                    .color(MUTED)
+                    .size(12.0),
+            );
+        }
+        if pick_file {
+            self.pick_backdrop();
+        }
+    }
+
+    /// Choose a background picture and keep a copy in the project folder.
+    fn pick_backdrop(&mut self) {
+        let Some(from) = rfd::FileDialog::new()
+            .add_filter("Pictures", &["png", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        let file = match &self.project.folder {
+            Some(folder) => {
+                let copy = format!("backdrop-{name}");
+                if let Err(e) = std::fs::copy(&from, folder.join(&copy)) {
+                    self.message = Some(format!("Could not copy the picture: {e}"));
+                    return;
+                }
+                copy
+            }
+            None => from.to_string_lossy().into_owned(),
+        };
+        self.backdrop = None;
+        self.project.settings.camera.background = CameraBackground::Image(file);
+    }
+
+    fn sound_panel(&mut self, ui: &mut egui::Ui) {
+        if self.project.audio.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("This recording has no sound.").color(MUTED));
+        }
+        let mut changed = false;
+        for a in &mut self.project.audio {
+            section(
+                ui,
+                match a.kind {
+                    AudioKind::Microphone => "Microphone",
+                    AudioKind::System => "System sound",
+                },
+            );
+            let before = (a.gain, a.muted);
+            ui.checkbox(&mut a.muted, "Mute");
+            ui.add_enabled_ui(!a.muted, |ui| labeled_slider(ui, "Volume", &mut a.gain, 0.0..=2.0, 1.0));
+            changed |= before != (a.gain, a.muted);
+        }
+        if changed && self.playing {
+            self.sound = None;
+            self.start_sound();
+        }
+    }
 
     fn background_panel(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.project.settings;
@@ -374,6 +659,8 @@ impl Editor {
         if s.zoom_motion == MotionPreset::Custom {
             spring_sliders(ui, &mut s.zoom_spring);
         }
+        ui.checkbox(&mut s.motion_blur, "Motion blur")
+            .on_hover_text("Softens fast zooms and pans, like a film camera.");
         ui.add_space(10.0);
         section(ui, "Auto zoom");
         ui.label(RichText::new("Zooms are placed where you clicked. Rebuild them after big trims.").color(MUTED));
@@ -765,13 +1052,14 @@ impl Editor {
     // ---------------- export ----------------
 
     fn open_export_dialog(&mut self) {
+        // Not Videos: Windows can block unsigned apps from writing there.
         let folder = std::env::var_os("USERPROFILE")
-            .map(|p| std::path::PathBuf::from(p).join("Videos"))
+            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         self.dialog = Some(ExportDialog {
             format: Format::Mp4,
             resolution: 4,
-            fps: 30,
+            fps: 60,
             quality: Quality::High,
             name: self.project.name.clone(),
             folder,
@@ -856,7 +1144,9 @@ impl Editor {
                         )),
                     };
                     let (w, h) = export::output_size(&self.project, &opts);
-                    ui.label(RichText::new(format!("Output size {w}×{h}")).color(MUTED));
+                    ui.label(
+                        RichText::new(format!("Output {w}×{h} at {} fps", export::output_fps(&opts))).color(MUTED),
+                    );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
@@ -951,54 +1241,6 @@ impl Editor {
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
     ui.label(RichText::new(title).strong().size(14.0));
-}
-
-fn labeled_slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, reset: f32) {
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(66.0, 18.0), egui::Label::new(RichText::new(label).color(MUTED)));
-        ui.add(egui::Slider::new(v, range).show_value(true));
-        if ui.small_button("Reset").on_hover_text("Reset").clicked() {
-            *v = reset;
-        }
-    });
-}
-
-fn swatches(
-    ui: &mut egui::Ui,
-    n: usize,
-    colors: impl Fn(usize) -> [u32; 2],
-    is_sel: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for i in 0..n {
-            let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-            let [a, b] = colors(i);
-            let (ar, ag, ab) = render::rgb(a);
-            let (br, bg, bb) = render::rgb(b);
-            let ca = Color32::from_rgb(ar, ag, ab);
-            let cb = Color32::from_rgb(br, bg, bb);
-            let p = ui.painter();
-            // two-tone diagonal swatch
-            p.rect_filled(r, CornerRadius::same(8), ca);
-            let tri = vec![r.right_top(), r.right_bottom(), r.left_bottom()];
-            p.add(egui::Shape::convex_polygon(tri, cb.gamma_multiply(0.85), Stroke::NONE));
-            p.rect_stroke(
-                r,
-                CornerRadius::same(8),
-                Stroke::new(
-                    if is_sel(i) { 2.5_f32 } else { 1.0 },
-                    if is_sel(i) { TEXT } else { WIDGET },
-                ),
-                StrokeKind::Inside,
-            );
-            if resp.clicked() {
-                picked = Some(i);
-            }
-        }
-    });
-    picked
 }
 
 fn preset_row(ui: &mut egui::Ui, id: &str, v: &mut MotionPreset) {

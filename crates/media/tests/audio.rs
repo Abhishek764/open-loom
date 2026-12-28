@@ -121,3 +121,21 @@ fn mp4_with_audio_has_a_sound_track_as_long_as_the_picture() {
     let secs = audio.duration().as_secs_f64();
     assert!((secs - 2.0).abs() < 0.1, "audio lasts {secs} s");
 }
+
+#[test]
+fn a_mix_can_be_made_at_the_speakers_own_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.wav");
+    write_wav(&path, 48_000, 1, 1.0, 0.5);
+    let input = AudioInput {
+        path,
+        start_ms: 500.0,
+        gain: 1.0,
+    };
+    let mut mix = AudioMix::load(&[input]).unwrap().at_rate(44_100);
+    // One second from 0: silent for the first half, then the clip.
+    let mut out = vec![0.0; 44_100 * 2];
+    mix.render(0.0, &mut out);
+    assert_eq!(out[22_000 * 2], 0.0);
+    assert!((out[22_200 * 2] - 0.5).abs() < 0.01, "{}", out[22_200 * 2]);
+}

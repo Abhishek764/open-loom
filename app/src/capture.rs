@@ -2,9 +2,10 @@
 //! Also window listing and the still screenshot used by the area picker.
 
 use openloom_capture::audio::{AudioRecorder, AudioSource};
-use openloom_capture::{RecordOptions, ScreenRecording, Source};
-use openloom_core::project::{AudioClip, AudioKind, Click, Crop, MouseSample, Project, VideoClip};
-use std::path::PathBuf;
+use openloom_capture::camera::CameraFeed;
+use openloom_capture::{ClockHandle, RecordOptions, ScreenRecording, Source};
+use openloom_core::project::{AudioClip, AudioKind, CameraLayout, Click, Crop, MouseSample, Project, VideoClip};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +16,15 @@ pub const HOTKEY_PERIOD_MS: u64 = 15;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Screen,
-    Region { x: i32, y: i32, w: i32, h: i32 },
+    Region {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
     Window(isize),
+    /// Only the webcam, no screen.
+    Camera,
 }
 
 #[derive(Clone)]
@@ -220,6 +228,24 @@ mod sys {
         }
     }
 
+    /// Cut a window of ours to a circle.
+    pub fn make_round(title: &str) {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let h = FindWindowW(std::ptr::null(), wide.as_ptr());
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if !h.is_null() && GetWindowRect(h, &mut r) != 0 {
+                // The window owns the region from here on.
+                SetWindowRgn(h, CreateEllipticRgn(0, 0, r.right - r.left, r.bottom - r.top), 1);
+            }
+        }
+    }
+
     /// Hide a window of ours from screen capture (Windows 10 2004+).
     pub fn exclude_from_capture(title: &str, on: bool) {
         let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -254,6 +280,7 @@ mod sys {
         None
     }
     pub fn exclude_from_capture(_t: &str, _on: bool) {}
+    pub fn make_round(_t: &str) {}
     pub type MouseSink = Box<dyn Fn(u8, i32, i32) + Send>;
     pub fn run_mouse_hook(_sink: MouseSink, _id: &std::sync::atomic::AtomicU32) {}
     pub fn stop_hook_thread(_id: u32) {}
@@ -274,7 +301,7 @@ pub fn event_kind(msg: u32) -> u8 {
     }
 }
 
-pub use sys::{exclude_from_capture, list_windows};
+pub use sys::{exclude_from_capture, list_windows, make_round};
 
 /// Full-resolution still of the screen as RGBA (for the area picker).
 pub fn screen_still() -> Option<(u32, u32, Vec<u8>)> {
@@ -287,11 +314,13 @@ pub fn screen_still() -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, rgba))
 }
 
-fn target_rect(t: Target) -> Option<(i32, i32, i32, i32)> {
+/// Screen rectangle being recorded: left, top, width, height in pixels.
+pub fn target_rect(t: Target) -> Option<(i32, i32, i32, i32)> {
     match t {
         Target::Screen => Some(sys::screen_rect()),
         Target::Region { x, y, w, h } => Some((x, y, w, h)),
         Target::Window(h) => sys::window_rect(h),
+        Target::Camera => Some(sys::screen_rect()),
     }
 }
 
@@ -304,17 +333,22 @@ struct RecData {
 }
 
 /// What to record besides the screen.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RecordSettings {
     pub fps: u32,
     /// Microphone to record: `Some(None)` is the default device, `None` records no microphone.
     pub microphone: Option<Option<String>>,
     pub system_audio: bool,
+    /// An open webcam to record alongside.
+    pub camera: Option<Arc<CameraFeed>>,
 }
 
 /// A recording in progress: screen video from the capture engine plus sound, mouse and hotkeys.
 pub struct Recorder {
-    screen: ScreenRecording,
+    /// `None` when only the webcam is recorded.
+    screen: Option<ScreenRecording>,
+    clock: ClockHandle,
+    camera: Option<Arc<CameraFeed>>,
     audio: Vec<(AudioKind, AudioRecorder)>,
     /// Problems that did not stop the recording, such as a missing microphone.
     pub warnings: Vec<String>,
@@ -335,22 +369,45 @@ impl Recorder {
     pub fn start(target: Target, settings: &RecordSettings, name: String) -> Result<Recorder, String> {
         let folder = openloom_core::project::projects_root().join(&name);
         let (source, crop_rect) = match target {
-            Target::Screen => (Source::Primary, None),
-            Target::Window(h) => (Source::Window(h), None),
-            Target::Region { x, y, w, h } => (Source::Primary, Some((x, y, w, h))),
+            Target::Screen => (Some(Source::Primary), None),
+            Target::Window(h) => (Some(Source::Window(h)), None),
+            Target::Region { x, y, w, h } => (Some(Source::Primary), Some((x, y, w, h))),
+            Target::Camera => (None, None),
         };
         let rect0 = target_rect(target).ok_or("That window or area can't be recorded.")?;
-        let mut opts = RecordOptions::new(source, &folder);
-        opts.fps = settings.fps;
-        let screen = ScreenRecording::start(opts).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not create the project folder: {e}"))?;
+        let screen = match source {
+            Some(source) => {
+                let mut opts = RecordOptions::new(source, &folder);
+                opts.fps = settings.fps;
+                Some(ScreenRecording::start(opts).map_err(|e| e.to_string())?)
+            }
+            None => None,
+        };
+        let clock = screen.as_ref().map_or_else(ClockHandle::start, ScreenRecording::clock);
 
         let mut audio = Vec::new();
         let mut warnings = Vec::new();
+        let mut camera = None;
+        if let Some(feed) = &settings.camera {
+            match feed.start_recording(&folder.join("camera.mp4"), clock.clone()) {
+                Ok(()) => camera = Some(feed.clone()),
+                Err(e) => warnings.push(format!("Camera not recorded: {e}")),
+            }
+        }
+        let size = match (&screen, &camera) {
+            (Some(s), _) => s.size(),
+            (None, Some(c)) => (c.size().0 & !1, c.size().1 & !1),
+            (None, None) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                return Err(warnings.pop().unwrap_or_else(|| "Choose a camera first.".into()));
+            }
+        };
         if let Some(device) = &settings.microphone {
             match AudioRecorder::start(
                 AudioSource::Microphone,
                 device.as_deref(),
-                screen.clock(),
+                clock.clone(),
                 &folder.join("mic.wav"),
             ) {
                 Ok(r) => audio.push((AudioKind::Microphone, r)),
@@ -358,12 +415,11 @@ impl Recorder {
             }
         }
         if settings.system_audio {
-            match AudioRecorder::start(AudioSource::System, None, screen.clock(), &folder.join("system.wav")) {
+            match AudioRecorder::start(AudioSource::System, None, clock.clone(), &folder.join("system.wav")) {
                 Ok(r) => audio.push((AudioKind::System, r)),
                 Err(e) => warnings.push(format!("System sound not recorded: {e}")),
             }
         }
-        let (vw, vh) = screen.size();
         let (crop, size) = match crop_rect {
             Some((x, y, w, h)) => {
                 let (sx, sy, sw, sh) = sys::screen_rect();
@@ -375,7 +431,7 @@ impl Recorder {
                 };
                 (Some(c), ((w.max(2) as u32) & !1, (h.max(2) as u32) & !1))
             }
-            None => (None, (vw, vh)),
+            None => (None, size),
         };
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -404,8 +460,8 @@ impl Recorder {
 
         // Mouse: event-driven low-level hook, stamped on the video clock.
         let hook_thread = Arc::new(AtomicU32::new(0));
-        {
-            let clock = screen.clock();
+        if screen.is_some() {
+            let clock = clock.clone();
             let data = data.clone();
             let tid = hook_thread.clone();
             let (cx0, cy0) = sys::cursor();
@@ -461,6 +517,8 @@ impl Recorder {
 
         Ok(Recorder {
             screen,
+            clock,
+            camera,
             audio,
             warnings,
             stop,
@@ -477,22 +535,23 @@ impl Recorder {
     }
 
     pub fn elapsed_ms(&self) -> f64 {
-        self.screen.elapsed_ms()
+        self.clock.now_ms()
     }
 
     pub fn frames(&self) -> u64 {
-        self.screen.frames()
+        self.screen.as_ref().map_or(0, ScreenRecording::frames)
     }
 
     pub fn is_paused(&self) -> bool {
-        self.screen.is_paused()
+        self.clock.is_paused()
     }
 
     pub fn set_paused(&self, pause: bool) {
-        if pause {
-            let _ = self.screen.pause();
-        } else {
-            self.screen.resume();
+        match &self.screen {
+            Some(s) if pause => {
+                let _ = s.pause();
+            }
+            _ => self.clock.set_paused(pause),
         }
     }
 
@@ -511,20 +570,23 @@ impl Recorder {
         }
     }
 
-    /// Stop and build the project. Its folder already holds the video files.
-    pub fn finish(mut self) -> Result<Project, String> {
+    /// Stop and build the project, plus any warnings. Its folder already holds the video files.
+    pub fn finish(mut self) -> Result<(Project, Vec<String>), String> {
         self.stop_threads();
-        let result = self.screen.stop().map_err(|e| e.to_string())?;
+        // The clock stops first so every track ends at the same moment.
+        self.clock.set_paused(true);
+        let stopped_ms = self.clock.now_ms();
+        let camera = self.camera.take().map(|c| c.stop_recording());
+        let segments = match self.screen.take() {
+            Some(s) => s.stop().map_err(|e| e.to_string())?.segments,
+            None => Vec::new(),
+        };
         let mut audio = Vec::new();
         for (kind, rec) in std::mem::take(&mut self.audio) {
             if let Ok(t) = rec.stop() {
                 if t.duration_ms > 0.0 {
                     audio.push(AudioClip {
-                        file: t
-                            .path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
+                        file: file_name(&t.path),
                         kind,
                         start_ms: t.start_ms,
                         end_ms: t.start_ms + t.duration_ms,
@@ -536,40 +598,60 @@ impl Recorder {
         }
         let d = std::mem::take(&mut *self.data.lock().unwrap_or_else(|e| e.into_inner()));
         let mut p = Project::empty(self.name, self.size.0, self.size.1);
-        p.screen = result
-            .segments
+        p.screen = segments
             .iter()
             .map(|s| VideoClip {
-                file: s
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                file: file_name(&s.path),
                 start_ms: s.start_ms,
                 end_ms: s.end_ms,
             })
             .collect();
+        match camera {
+            Some(Ok(track)) => {
+                p.camera = Some(VideoClip {
+                    file: file_name(&track.path),
+                    start_ms: track.start_ms,
+                    end_ms: track.end_ms,
+                });
+            }
+            Some(Err(e)) => self.warnings.push(format!("Camera not recorded: {e}")),
+            None => {}
+        }
+        if p.screen.is_empty() {
+            p.settings.camera.layout = CameraLayout::Full;
+        }
         p.crop = self.crop;
         p.audio = audio;
         p.mouse = d.mouse;
         p.clicks = d.clicks;
         p.folder = Some(self.folder);
-        let dur = p.duration().max(result.duration_ms);
+        let dur = p.duration().max(stopped_ms);
         p.trim_end = dur;
         p.zooms = openloom_core::project::auto_zooms(&p.clicks, dur, 2.0);
-        Ok(p)
+        Ok((p, self.warnings))
     }
 
     /// Stop and delete everything recorded.
     pub fn discard(mut self) {
         self.stop_threads();
         let folder = self.folder.clone();
-        let _ = self.screen.stop();
+        if let Some(c) = self.camera.take() {
+            let _ = c.stop_recording();
+        }
+        if let Some(s) = self.screen.take() {
+            let _ = s.stop();
+        }
         for (_, rec) in std::mem::take(&mut self.audio) {
             let _ = rec.stop();
         }
         let _ = std::fs::remove_dir_all(folder);
     }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn normalise(rect: (i32, i32, i32, i32), cx: i32, cy: i32) -> (f32, f32) {
