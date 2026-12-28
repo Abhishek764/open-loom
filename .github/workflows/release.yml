@@ -35,12 +35,23 @@ jobs:
       - name: Build
         run: cargo build --release -p open-loom
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: List third-party licences
+        run: cargo about generate about.hbs -m app/Cargo.toml --fail -o THIRD-PARTY-LICENSES.txt
+
       - name: Stage files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/open-loom.exe dist/
           Copy-Item LICENSE dist/LICENSE.txt
+          Copy-Item THIRD-PARTY-LICENSES.txt dist/
+
+      - name: Check the app
+        run: ./dist/open-loom.exe --selftest-export
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -66,12 +77,26 @@ jobs:
 
       # Code signing: add AZURE_* secrets and pass --azureTrustedSignFile to vpk pack.
 
-      - name: Publish GitHub release
+      # Stays a draft until someone has tried the installer; see CONTRIBUTING.md.
+      - name: Create draft release
         run: >
           vpk upload github
           --repoUrl https://github.com/${{ github.repository }}
           --token ${{ secrets.GITHUB_TOKEN }}
-          --publish
           ${{ steps.v.outputs.pre }}
           --releaseName "Open Loom ${{ steps.v.outputs.version }}"
           --tag ${{ github.ref_name }}
+
+      - name: Add release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = [regex]::Escape($env:TAG.TrimStart("v"))
+          $log = Get-Content CHANGELOG.md -Raw
+          $found = [regex]::Match($log, "(?ms)^## $version\r?\n(.*?)(?=^## |\z)")
+          if (-not $found.Success) { throw "CHANGELOG.md has no section for $env:TAG" }
+          Set-Content notes.md $found.Groups[1].Value.Trim()
+          gh release edit $env:TAG --notes-file notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

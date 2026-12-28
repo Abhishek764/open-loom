@@ -41,7 +41,7 @@ Export (hardware encode: MP4, WebM, GIF) ─► file  │  upload ─► share s
 
 | Version | After phase | Channel |
 |---|---|---|
-| 0.1 alpha | 1 | GitHub Releases |
+| 0.1 alpha, 0.2 | 1, 2 and the GPU part of 4 | GitHub Releases |
 | 0.5 beta | 3 | Signed installer with auto-update, winget |
 | 1.0 | 5 | winget, Microsoft Store, website |
 

@@ -6,18 +6,17 @@ Last updated: 2026-12-29.
 
 ## Ground rules
 
-- App name: Open Loom. Licence: MIT. Repo: `Abhishek764/open-loom` (private).
+- App name: Open Loom. Licence: MIT. Repo: `Abhishek764/open-loom` (public).
 - Commit after every change, and only once `sh scripts/check.sh` passes (fmt, clippy `-D warnings`, tests).
 - Test-first at the agreed seams: motion engine, project store, capture self-test, export output.
-- No FocuSee-derived constants, assets or text.
+- No constants, assets or text taken from other products.
 
 ## Local setup notes
 
-- This PC has no MSVC linker: the repo folder uses the `stable-x86_64-pc-windows-gnu` override. CI uses MSVC.
+- Without an MSVC linker, use the `stable-x86_64-pc-windows-gnu` toolchain. CI uses MSVC.
 - Tests that need a desktop, speakers or a camera are `#[ignore]`d. Run them locally with `-- --ignored`.
 - Checks: `sh scripts/check.sh`. App checks: `--selftest-export [--open <project>]`, `--open <project> --play` (preview smoothness), `--selftest-record [--camera] [--120] [--keep]`.
 - Projects live in `%LOCALAPPDATA%\Open Loom\Projects` (Controlled Folder Access blocks unsigned apps from Videos). Override with `OPENLOOM_PROJECTS`.
-- Old test files in `C:\Users\abhis\Videos\Open Loom` must be deleted by hand.
 
 ## Done
 
@@ -35,8 +34,8 @@ Last updated: 2026-12-29.
 - Motion track at 120 steps per second with interpolation; motion blur; export up to 120 fps.
 - Sound in the preview (`openloom_capture::playback`), volume and mute per track.
 - Icon drawn from `assets/icon.svg`; `assets/icon-small.svg` is the cut for 40 px and below.
-- Icon, Windows resources, Velopack auto-update, CI and release workflows.
-- Release `v0.1.0-alpha.1` was published by the release workflow.
+- Icon, Windows resources, Velopack installer, CI and release workflows.
+- Releases: a tag makes a draft with installer, portable zip and licence notices; see `CONTRIBUTING.md`.
 
 ## Next
 
@@ -47,4 +46,4 @@ Last updated: 2026-12-29.
 5. **Studio editor:** timeline cuts, speed, layouts that change over time, text, blur, captions (Whisper), undo.
 6. **Library, sharing and polish**, then the next release tag.
 
-The full plan is in `d:\rev\PLAN.md`. The public roadmap is in `docs/ROADMAP.md`.
+The roadmap is in `docs/ROADMAP.md`.

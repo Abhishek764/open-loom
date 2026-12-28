@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: Screenshots help. Check that they show nothing private.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to make it happen
+      placeholder: |
+        1. Choose Full Screen, 60 FPS, camera on
+        2. Press REC
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Open Loom version
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Windows version and graphics card
+      placeholder: Windows 11 24H2, Intel Iris Xe
+    validations:
+      required: true
