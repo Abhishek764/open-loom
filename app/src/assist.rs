@@ -33,7 +33,7 @@ const MOST_PICTURES: usize = 12;
 /// Edits recordings for an assistant; remembers the export that is running.
 #[derive(Default)]
 pub struct Editor {
-    exporting: Option<(PathBuf, Job)>,
+    exporting: Option<(PathBuf, Options, Job)>,
 }
 
 #[derive(Deserialize, Default)]
@@ -355,7 +355,7 @@ fn contact_sheet(p: &Project, count: usize) -> Result<(Vec<u8>, Vec<f64>), Strin
 impl Drop for Editor {
     /// The assistant left: don't leave half a video behind.
     fn drop(&mut self) {
-        if let Some((folder, _)) = &self.exporting {
+        if let Some((folder, ..)) = &self.exporting {
             let folder = folder.clone();
             self.stop_export(&folder);
         }
@@ -385,7 +385,7 @@ impl Editor {
     }
 
     fn stop_export(&mut self, folder: &std::path::Path) {
-        if let Some((_, job)) = self.exporting.take_if(|(f, _)| f == folder) {
+        if let Some((_, _, job)) = self.exporting.take_if(|(f, ..)| f == folder) {
             job.cancel.store(true, Ordering::Relaxed);
             // Wait, so the next export doesn't write to the same file at the same time.
             while job.status.lock().is_ok_and(|s| s.result.is_none()) {
@@ -397,15 +397,20 @@ impl Editor {
     fn export(&mut self, ask: Export) -> Result<Answer, String> {
         let p = open(ask.recording.as_deref())?;
         let folder = p.folder.clone().ok_or("the recording has no folder")?;
-        let running = self.exporting.take_if(|(f, _)| *f == folder);
-        let job = match running {
-            Some((_, job)) => job,
+        let wanted = options(&p, &ask, &folder)?;
+        // Asking again without details means "how far is it?".
+        let anything = ask.height.is_none() && ask.fps.is_none() && !ask.gif;
+        let running = self
+            .exporting
+            .take_if(|(f, o, _)| *f == folder && (anything || *o == wanted));
+        let (wanted, job) = match running {
+            Some((_, o, job)) => (o, job),
             None => {
-                if let Some((other, _)) = &self.exporting {
+                if let Some((other, ..)) = &self.exporting {
                     let other = other.clone();
                     self.stop_export(&other);
                 }
-                export::start(p.clone(), options(&p, &ask, &folder)?)
+                (wanted.clone(), export::start(p, wanted))
             }
         };
         let since = Instant::now();
@@ -421,7 +426,7 @@ impl Editor {
                 return Ok(Answer { text, picture: None });
             }
             if since.elapsed() > EXPORT_WAIT {
-                self.exporting = Some((folder, job));
+                self.exporting = Some((folder, wanted, job));
                 let text = format!("Exporting, {}% done. Call export again to wait.", done * 100 / total);
                 return Ok(Answer { text, picture: None });
             }
@@ -746,6 +751,22 @@ mod tests {
         assert!(seen.text.len() < 900, "{} characters", seen.text.len());
         let sheet = image::load_from_memory(&seen.picture.unwrap()).unwrap();
         assert_eq!((sheet.width(), sheet.height()), (960, 360));
+    }
+
+    #[test]
+    fn asking_for_another_format_does_not_return_the_one_being_made() {
+        let folder = recording("two formats");
+        let mut editor = Editor::default();
+        let p = open(Some("two formats")).unwrap();
+        let mp4 = options(&p, &Export::default(), &folder).unwrap();
+        editor.exporting = Some((folder.clone(), mp4.clone(), export::start(p, mp4)));
+        let small = json!({"recording": "two formats", "gif": true, "height": 360, "fps": 1});
+        let done = editor.call("export", small).unwrap();
+        assert!(done.text.contains("two formats.gif"), "{}", done.text);
+        assert!(
+            !folder.join("two formats.mp4").exists(),
+            "the first export was left half done"
+        );
     }
 
     #[test]

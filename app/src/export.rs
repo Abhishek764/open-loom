@@ -37,7 +37,7 @@ pub const FPS: &[u32] = &[24, 30, 60, 120];
 /// GIF players ignore anything faster.
 pub const GIF_MAX_FPS: u32 = 30;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Options {
     pub format: Format,
     pub resolution: usize,
