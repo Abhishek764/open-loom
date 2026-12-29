@@ -19,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const MUSIC_FILE: &str = "music.wav";
-const MUSIC_VOLUME: f32 = 0.5;
+const MUSIC_VOLUME: f32 = 1.0;
 const AUTO_ZOOM: f32 = 1.8;
 const LEVEL_STEP_MS: f64 = 50.0;
 /// Longest a call waits for an export. Some assistants give up on a tool after a minute.
