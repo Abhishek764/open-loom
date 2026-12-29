@@ -43,7 +43,7 @@ fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 }
 
 // A band of threads that narrows and widens as it crosses the window.
-// `at` is the position in window heights, and `blur` is in the same unit.
+// `at.y` and `blur` are shares of the window's height.
 fn band(at: vec2f, blur: f32, centre: f32, width: f32, threads: f32, turn: f32) -> vec2f {
     let across = (at.y - centre) / width;
     let edge = 0.05 + blur / width;
@@ -59,8 +59,11 @@ fn band(at: vec2f, blur: f32, centre: f32, width: f32, threads: f32, turn: f32) 
 }
 
 fn backdrop(point: vec2f, blur_points: f32) -> vec3f {
-    let at = point / panel.screen.y;
-    let blur = blur_points / panel.screen.y;
+    // Sized for a 1180 x 760 window. Smaller ones squeeze it sideways only, so it stays behind
+    // the same rows.
+    let height = max(panel.screen.y, 760.0);
+    let at = vec2f(point.x / panel.screen.x * 1.553, point.y / height);
+    let blur = blur_points / height;
     let x = at.x;
     let weft = band(at, blur, 0.86 - 0.16 * sin(x * 2.0 + 0.4), 0.20 + 0.08 * cos(x * 2.1), 15.0, x * 3.0);
     let warp = band(at, blur, 0.66 - 0.32 * x + 0.12 * sin(x * 4.2 - 0.6), 0.27 + 0.11 * cos(x * 3.1 + 0.4), 26.0, x * 4.0 + 0.6);

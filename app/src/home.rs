@@ -12,9 +12,16 @@ use std::time::SystemTime;
 const SIDE: i8 = 44;
 const TILE_GAP: f32 = 16.0;
 const TILE_HEIGHT: f32 = 188.0;
+/// Tiles two by two are lower, with a small icon beside the title.
+const LOW_TILE_HEIGHT: f32 = 98.0;
 const BAR_HEIGHT: f32 = 72.0;
 const CARD_HEIGHT: f32 = 58.0;
-const CARDS_PER_ROW: usize = 3;
+const MOST_CARDS_PER_ROW: f32 = 3.0;
+/// Narrower than these, tiles and cards take fewer columns and the bar takes three rows.
+const MIN_TILE: f32 = 210.0;
+const MIN_CARD: f32 = 230.0;
+const MIN_BAR: f32 = 1070.0;
+const TALL_BAR_HEIGHT: f32 = 172.0;
 const MOST_RECENT: usize = 12;
 
 const MODES: [(Mode, &str, &str); 4] = [
@@ -27,26 +34,33 @@ const MODES: [(Mode, &str, &str); 4] = [
 impl App {
     pub(crate) fn home(&mut self, ctx: &egui::Context) {
         glass::backdrop(ctx, HOME_LIGHT);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(SIDE, 28)))
-            .show(ctx, |ui| {
-                self.title_row(ui);
-                ui.add_space(38.0);
-                ui.label(semibold("What do you want to record?", 34.0));
-                let keys = "While recording, Ctrl+Alt+P pauses and Ctrl+Alt+S finishes.";
-                ui.label(RichText::new(keys).color(MUTED));
-                ui.add_space(20.0);
-                if self.mode_tiles(ui) {
-                    self.start_selected(ctx);
-                }
-                ui.add_space(TILE_GAP);
-                if self.record_bar(ui) {
-                    self.start_selected(ctx);
-                }
-                ui.add_space(26.0);
-                self.recent_cards(ui);
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Inside the scroll area, so it does not cut the shadows off.
+                let margin = egui::Margin::symmetric(SIDE, 28);
+                egui::Frame::default()
+                    .inner_margin(margin)
+                    .show(ui, |ui| self.home_rows(ui));
             });
+        });
         self.window_chooser(ctx);
+    }
+
+    fn home_rows(&mut self, ui: &mut egui::Ui) {
+        self.title_row(ui);
+        ui.add_space(38.0);
+        ui.label(semibold("What do you want to record?", 34.0));
+        let keys = "While recording, Ctrl+Alt+P pauses and Ctrl+Alt+S finishes.";
+        ui.label(RichText::new(keys).color(MUTED));
+        ui.add_space(20.0);
+        let tile = self.mode_tiles(ui);
+        ui.add_space(TILE_GAP);
+        let button = self.record_bar(ui);
+        if tile || button {
+            self.start_selected(ui.ctx());
+        }
+        ui.add_space(26.0);
+        self.recent_cards(ui);
     }
 
     fn open_folder(&mut self, folder: &Path) {
@@ -76,13 +90,23 @@ impl App {
 
     /// True when a tile was clicked.
     fn mode_tiles(&mut self, ui: &mut egui::Ui) -> bool {
-        let count = MODES.len() as f32;
-        let width = (ui.available_width() - TILE_GAP * (count - 1.0)) / count;
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TILE_HEIGHT), Sense::hover());
+        let count = MODES.len();
+        let fits = |n: usize| (ui.available_width() - TILE_GAP * (n - 1) as f32) / n as f32;
+        let columns = if fits(count) < MIN_TILE { 2 } else { count };
+        let width = fits(columns);
+        let low = columns < count;
+        let tile_height = if low { LOW_TILE_HEIGHT } else { TILE_HEIGHT };
+        let rows = count.div_ceil(columns) as f32;
+        let height = rows * (tile_height + TILE_GAP) - TILE_GAP;
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let mut clicked = false;
         for (i, (mode, label, about)) in MODES.into_iter().enumerate() {
-            let corner = row.min + vec2(i as f32 * (width + TILE_GAP), 0.0);
-            let r = Rect::from_min_size(corner, vec2(width, TILE_HEIGHT));
+            let corner = area.min
+                + vec2(
+                    (i % columns) as f32 * (width + TILE_GAP),
+                    (i / columns) as f32 * (tile_height + TILE_GAP),
+                );
+            let r = Rect::from_min_size(corner, vec2(width, tile_height));
             let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
             let p = ui.painter();
@@ -96,7 +120,11 @@ impl App {
                     StrokeKind::Inside,
                 );
             }
-            let icon = Rect::from_min_size(r.min + vec2(24.0, 24.0), vec2(72.0, 50.0));
+            let icon = if low {
+                Rect::from_min_size(r.min + vec2(width - 68.0, 20.0), vec2(46.0, 32.0))
+            } else {
+                Rect::from_min_size(r.min + vec2(24.0, 24.0), vec2(72.0, 50.0))
+            };
             mode_icon(p, mode, icon, bright);
             let text = r.left_bottom() + vec2(24.0, -46.0);
             p.text(text, Align2::LEFT_BOTTOM, label, semibold_font(19.0), TEXT);
@@ -117,18 +145,31 @@ impl App {
 
     /// Camera, sound and speed on one glass bar; true when REC was pressed.
     fn record_bar(&mut self, ui: &mut egui::Ui) -> bool {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR_HEIGHT), Sense::hover());
+        let wide = ui.available_width() >= MIN_BAR;
+        let height = if wide { BAR_HEIGHT } else { TALL_BAR_HEIGHT };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let glass = glass::Glass {
             radius: BAR_HEIGHT / 2.0,
             ..PANE
         };
         glass::panel(ui.painter(), r, glass, HOME_LIGHT);
-        let inside = Rect::from_min_max(r.min + vec2(28.0, 0.0), r.max - vec2(150.0, 0.0));
-        let row = egui::Layout::left_to_right(egui::Align::Center);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(inside).layout(row), |ui| {
-            self.recording_options(ui);
-        });
-        let button = Rect::from_min_max(r.max - vec2(138.0, BAR_HEIGHT - 10.0), r.max - vec2(10.0, 10.0));
+        let inside = r.shrink2(vec2(28.0, 0.0));
+        let line = |top: f32, height: f32| {
+            let row = Rect::from_min_size(inside.min + vec2(0.0, top), vec2(inside.width(), height));
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            egui::UiBuilder::new().max_rect(row).layout(layout)
+        };
+        let button = if wide {
+            let mut row = ui.new_child(line(0.0, BAR_HEIGHT));
+            self.device_options(&mut row);
+            row.add_space(10.0);
+            self.speed_options(&mut row);
+            Rect::from_min_max(r.max - vec2(138.0, BAR_HEIGHT - 10.0), r.max - vec2(10.0, 10.0))
+        } else {
+            self.device_options(&mut ui.new_child(line(12.0, 40.0)));
+            self.speed_options(&mut ui.new_child(line(54.0, 40.0)));
+            Rect::from_min_max(Pos2::new(r.min.x + 10.0, r.max.y - 62.0), r.max - vec2(10.0, 10.0))
+        };
         let resp = ui.interact(button, ui.id().with("rec"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Record"));
         let coral = glass::Glass {
@@ -157,8 +198,7 @@ impl App {
         resp.clicked()
     }
 
-    /// Camera, sound, frame rate and countdown, side by side.
-    fn recording_options(&mut self, ui: &mut egui::Ui) {
+    fn device_options(&mut self, ui: &mut egui::Ui) {
         let caption = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(MUTED));
         caption(ui, "Camera");
         let name = self.camera.as_ref().map_or("Off", |c| c.name.as_str()).to_string();
@@ -185,6 +225,10 @@ impl App {
                 ui.selectable_value(&mut self.mic, Some(m.clone()), m);
             }
         });
+    }
+
+    fn speed_options(&mut self, ui: &mut egui::Ui) {
+        let caption = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(MUTED));
         ui.checkbox(&mut self.system_audio, "System sound");
         ui.add_space(10.0);
         caption(ui, "FPS");
@@ -210,20 +254,20 @@ impl App {
             return;
         }
         let mut open = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let width = (ui.available_width() - TILE_GAP * (CARDS_PER_ROW - 1) as f32) / CARDS_PER_ROW as f32;
-            let shown: Vec<_> = self.recent.iter().take(MOST_RECENT).collect();
-            for row in shown.chunks(CARDS_PER_ROW) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TILE_GAP;
-                    for (name, path, changed) in row {
-                        if recent_card(ui, width, name, *changed) {
-                            open = Some(path.clone());
-                        }
+        let whole = ui.available_width() + TILE_GAP;
+        let columns = (whole / (MIN_CARD + TILE_GAP)).floor().clamp(1.0, MOST_CARDS_PER_ROW);
+        let width = whole / columns - TILE_GAP;
+        let shown: Vec<_> = self.recent.iter().take(MOST_RECENT).collect();
+        for row in shown.chunks(columns as usize) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TILE_GAP;
+                for (name, path, changed) in row {
+                    if recent_card(ui, width, name, *changed) {
+                        open = Some(path.clone());
                     }
-                });
-            }
-        });
+                }
+            });
+        }
         if let Some(path) = open {
             self.open_folder(&path);
         }
@@ -338,18 +382,21 @@ fn ago(seconds: u64) -> String {
 fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
     let c = if sel { TEXT } else { TEXT.gamma_multiply(0.82) };
     let st = Stroke::new(2.0_f32, c);
+    // Drawn for a height of 50.
+    let k = r.height() / 50.0;
+    let corner = CornerRadius::same((6.0 * k).round() as u8);
     match m {
         Mode::FullScreen => {
-            let s = Rect::from_min_size(r.min, vec2(r.width(), r.height() - 12.0));
-            p.rect_stroke(s, CornerRadius::same(6), st, StrokeKind::Inside);
+            let s = Rect::from_min_size(r.min, vec2(r.width(), r.height() - 12.0 * k));
+            p.rect_stroke(s, corner, st, StrokeKind::Inside);
             p.line_segment(
                 [Pos2::new(r.center().x, s.max.y), Pos2::new(r.center().x, r.max.y - 2.0)],
                 st,
             );
             p.line_segment(
                 [
-                    Pos2::new(r.center().x - 18.0, r.max.y - 1.0),
-                    Pos2::new(r.center().x + 18.0, r.max.y - 1.0),
+                    Pos2::new(r.center().x - 18.0 * k, r.max.y - 1.0),
+                    Pos2::new(r.center().x + 18.0 * k, r.max.y - 1.0),
                 ],
                 st,
             );
@@ -359,14 +406,14 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
                 (s.left_bottom(), vec2(1.0, -1.0)),
                 (s.right_bottom(), vec2(-1.0, -1.0)),
             ] {
-                let o = a + b * 10.0;
-                p.line_segment([o, o + vec2(b.x * 10.0, 0.0)], Stroke::new(2.0_f32, c));
-                p.line_segment([o, o + vec2(0.0, b.y * 10.0)], Stroke::new(2.0_f32, c));
+                let o = a + b * 10.0 * k;
+                p.line_segment([o, o + vec2(b.x * 10.0 * k, 0.0)], Stroke::new(2.0_f32, c));
+                p.line_segment([o, o + vec2(0.0, b.y * 10.0 * k)], Stroke::new(2.0_f32, c));
             }
         }
         Mode::Custom => {
-            let s = r.shrink(4.0);
-            let dash = 8.0;
+            let s = r.shrink(4.0 * k);
+            let dash = 8.0 * k;
             let edges = [
                 (s.left_top(), s.right_top()),
                 (s.right_top(), s.right_bottom()),
@@ -382,27 +429,30 @@ fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
                     d += dash * 2.0;
                 }
             }
-            p.circle_filled(s.center(), 6.0, c);
+            p.circle_filled(s.center(), 6.0 * k, c);
         }
         Mode::Camera => {
             // Head and shoulders in a round bubble.
             let c0 = r.left_center() + vec2(r.height() / 2.0, 0.0);
             p.circle_stroke(c0, r.height() / 2.0, st);
-            p.circle_stroke(c0 - vec2(0.0, 6.0), 7.0, st);
+            p.circle_stroke(c0 - vec2(0.0, 6.0 * k), 7.0 * k, st);
             let shoulder = |i: i32| {
                 let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
-                c0 + vec2(13.0 * a.cos(), 17.0 + 11.0 * a.sin())
+                c0 + vec2(13.0 * a.cos(), 17.0 + 11.0 * a.sin()) * k
             };
             p.add(egui::Shape::line((0..=12).map(shoulder).collect(), st));
         }
         Mode::Window => {
-            p.rect_stroke(r, CornerRadius::same(6), st, StrokeKind::Inside);
+            p.rect_stroke(r, corner, st, StrokeKind::Inside);
             p.line_segment(
-                [Pos2::new(r.min.x, r.min.y + 14.0), Pos2::new(r.max.x, r.min.y + 14.0)],
+                [
+                    Pos2::new(r.min.x, r.min.y + 14.0 * k),
+                    Pos2::new(r.max.x, r.min.y + 14.0 * k),
+                ],
                 st,
             );
             for i in 0..3 {
-                p.circle_filled(Pos2::new(r.min.x + 10.0 + i as f32 * 9.0, r.min.y + 7.5), 2.5, c);
+                p.circle_filled(r.min + vec2(10.0 + i as f32 * 9.0, 7.5) * k, 2.5 * k, c);
             }
         }
     }
