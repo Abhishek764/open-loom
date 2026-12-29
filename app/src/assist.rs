@@ -1,7 +1,6 @@
 //! The tools an AI assistant edits recordings with: `look`, `edit` and `export`.
 //!
-//! Answers are short plain text, because assistants pay for every word they read. Times are
-//! seconds on the recording's own clock.
+//! Answers are short plain text to save tokens. Times are seconds in the recording, before cuts.
 
 use crate::export::{self, Format, Job, Options, Quality};
 use crate::mcp::{Answer, Tools};
@@ -24,13 +23,11 @@ const AUTO_ZOOM: f32 = 1.8;
 const LEVEL_STEP_MS: f64 = 50.0;
 /// Longest a call waits for an export. Some assistants give up on a tool after a minute.
 const EXPORT_WAIT: Duration = Duration::from_secs(40);
-/// Most items of one kind listed in an answer.
 const MOST_LISTED: usize = 30;
 const PICTURE_COLUMNS: usize = 3;
 const PICTURE_HEIGHT: u32 = 180;
 const MOST_PICTURES: usize = 12;
 
-/// Edits recordings for an assistant; remembers the export that is running.
 #[derive(Default)]
 pub struct Editor {
     exporting: Option<(PathBuf, Options, Job)>,
@@ -198,7 +195,7 @@ fn others(all: &[Listed], but: Option<&str>) -> String {
     }
 }
 
-/// The folder's name, which is what recordings are asked for by.
+/// The folder name, which `open` looks recordings up by.
 fn name_of(p: &Project) -> String {
     let folder = p.folder.as_deref().and_then(|f| f.file_name());
     folder.map_or_else(|| p.name.clone(), |n| n.to_string_lossy().into_owned())
@@ -214,7 +211,7 @@ fn sounds(p: &Project, kind: Option<AudioKind>) -> Vec<Sound> {
     wanted
         .filter_map(|(i, a)| {
             let levels = openloom_media::levels(&p.audio_path(i)?, LEVEL_STEP_MS).ok()?;
-            // Put the track on the recording's clock.
+            // Tracks can start later than the recording.
             let before = (a.start_ms.max(0.0) / LEVEL_STEP_MS).round() as usize;
             Some(Sound {
                 step_ms: LEVEL_STEP_MS,
@@ -245,7 +242,7 @@ fn listed(items: impl Iterator<Item = String>) -> String {
 fn look(ask: Look) -> Result<Answer, String> {
     let p = open(ask.recording.as_deref())?;
     let name = name_of(&p);
-    // Joined over short breaths, so one sentence is one stretch.
+    // Join speech across short pauses.
     let mut speech: Vec<(f64, f64)> = Vec::new();
     for (a, b) in sounds(&p, Some(AudioKind::Microphone)).iter().flat_map(Sound::loud) {
         const BREATH_MS: f64 = 700.0;
@@ -312,7 +309,6 @@ fn track_name(kind: AudioKind) -> &'static str {
     }
 }
 
-/// The edits made so far, on one line.
 fn edits(p: &Project) -> String {
     let zooms = p.zooms.iter().filter(|z| z.enabled);
     format!(
@@ -353,7 +349,7 @@ fn contact_sheet(p: &Project, count: usize) -> Result<(Vec<u8>, Vec<f64>), Strin
 }
 
 impl Drop for Editor {
-    /// The assistant left: don't leave half a video behind.
+    /// Stop the export, so no unfinished file is left.
     fn drop(&mut self) {
         if let Some((folder, ..)) = &self.exporting {
             let folder = folder.clone();
@@ -398,11 +394,11 @@ impl Editor {
         let p = open(ask.recording.as_deref())?;
         let folder = p.folder.clone().ok_or("the recording has no folder")?;
         let wanted = options(&p, &ask, &folder)?;
-        // Asking again without details means "how far is it?".
-        let anything = ask.height.is_none() && ask.fps.is_none() && !ask.gif;
+        // A call without options waits for whichever export is running.
+        let any_format = ask.height.is_none() && ask.fps.is_none() && !ask.gif;
         let running = self
             .exporting
-            .take_if(|(f, o, _)| *f == folder && (anything || *o == wanted));
+            .take_if(|(f, o, _)| *f == folder && (any_format || *o == wanted));
         let (wanted, job) = match running {
             Some((_, o, job)) => (o, job),
             None => {
@@ -473,7 +469,7 @@ fn apply(p: &mut Project, ask: &Edit) -> Result<(), String> {
     }
     if trim_to_action || cut_idle {
         let mut idle = find_idle(p, &sounds(p, None));
-        // Air kept beside a cut is not wanted at the very start and end.
+        // Idle time at the start and end is trimmed instead of cut.
         if trim_to_action {
             const EDGE_MS: f64 = 500.0;
             if idle.first().is_some_and(|c| c.start_ms - p.trim_start < EDGE_MS) {
@@ -524,7 +520,6 @@ fn write_music(p: &mut Project, ask: &Edit) -> Result<(), String> {
     let mood = match (&ask.music, &before) {
         (Some(name), _) => name.clone(),
         (None, Some(m)) => m.mood.clone(),
-        // Livelier when nobody talks over it.
         (None, None) if ask.auto => {
             let talks = sounds(p, Some(AudioKind::Microphone))
                 .iter()
@@ -694,12 +689,23 @@ mod tests {
         Editor::default().call(tool, arguments)
     }
 
+    /// Call export again until it is done, as clients do on slow machines.
+    fn finish(editor: &mut Editor, name: &str, mut answer: Answer) -> String {
+        while answer.text.contains("Exporting,") {
+            answer = editor.call("export", json!({"recording": name})).unwrap();
+        }
+        answer.text
+    }
+
     #[test]
     fn one_call_edits_scores_and_renders_a_recording() {
         let folder = recording("one call");
-        let done = call("edit", json!({"recording": "one call", "auto": true, "export": true})).unwrap();
-        assert!(done.text.contains("cuts 8.2-10;"), "{}", done.text);
-        assert!(done.text.contains("Exported"), "{}", done.text);
+        let mut editor = Editor::default();
+        let ask = json!({"recording": "one call", "auto": true, "export": true});
+        let first = editor.call("edit", ask).unwrap();
+        assert!(first.text.contains("cuts 8.2-10;"), "{}", first.text);
+        let done = finish(&mut editor, "one call", first);
+        assert!(done.contains("Exported"), "{done}");
 
         let p = Project::load(&folder).unwrap();
         assert!(!p.zooms.is_empty());
@@ -761,8 +767,9 @@ mod tests {
         let mp4 = options(&p, &Export::default(), &folder).unwrap();
         editor.exporting = Some((folder.clone(), mp4.clone(), export::start(p, mp4)));
         let small = json!({"recording": "two formats", "gif": true, "height": 360, "fps": 1});
-        let done = editor.call("export", small).unwrap();
-        assert!(done.text.contains("two formats.gif"), "{}", done.text);
+        let first = editor.call("export", small).unwrap();
+        let done = finish(&mut editor, "two formats", first);
+        assert!(done.contains("two formats.gif"), "{done}");
         assert!(
             !folder.join("two formats.mp4").exists(),
             "the first export was left half done"

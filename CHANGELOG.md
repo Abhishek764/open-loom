@@ -9,7 +9,7 @@ how projects are saved.
 
 - An MCP server (`open-loom.exe --mcp`), so an AI assistant can edit and export recordings.
 - Background music composed on your PC, in four moods. It gets quieter while you speak.
-- Idle time can be cut from the finished video. The timeline shows the cuts and can bring them back.
+- Idle time can be cut from the finished video. The timeline shows the cuts, and "Undo cuts" removes them.
 
 ## 0.2.0
 

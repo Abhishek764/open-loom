@@ -168,7 +168,7 @@ fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt()
 }
 
-/// Recorded sound with music underneath. The music steps back while anyone speaks.
+/// Recorded sound with music underneath. The music gets quieter during speech.
 ///
 /// The two run on separate clocks, because the music plays on through cuts in the recording.
 pub struct Soundtrack {

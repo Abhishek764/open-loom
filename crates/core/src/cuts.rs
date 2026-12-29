@@ -45,9 +45,9 @@ impl Sound {
 
 /// Stretches inside the trimmed recording where nobody speaks, moves the mouse or clicks.
 pub fn find_idle(p: &Project, sounds: &[Sound]) -> Vec<Cut> {
-    /// Air left on each side, so a cut never clips a word.
+    /// Kept on each side of a cut, so it does not clip a word.
     const AIR_MS: f64 = 400.0;
-    /// Shortest pause worth cutting, air included.
+    /// Shortest pause to cut, including what is kept on each side.
     const MIN_PAUSE_MS: f64 = 2000.0;
     /// Time for the screen to answer a click.
     const CLICK_MS: f64 = 1000.0;
@@ -94,7 +94,7 @@ impl Project {
             kept.push((from, self.trim_end));
         }
         if kept.is_empty() {
-            // There is no such thing as an empty video.
+            // Cuts that cover everything are ignored.
             kept.push((self.trim_start, self.trim_end));
         }
         kept

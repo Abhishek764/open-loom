@@ -1,7 +1,7 @@
 //! Model Context Protocol over standard input and output: one JSON message per line.
 //!
-//! Speaks both forms of the protocol: 2026-07-28, where every request stands alone, and the
-//! earlier ones that open with `initialize`.
+//! Supports version 2026-07-28, which has no handshake, and earlier versions, which start with
+//! `initialize`.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};

@@ -1,4 +1,4 @@
-//! The instruments, the buffer they play into, and the room they play in.
+//! Instruments, the mixing buffer and the reverb.
 
 use crate::RATE;
 use std::f32::consts::TAU;

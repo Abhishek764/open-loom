@@ -18,7 +18,7 @@ then polish the video with automatic zoom, smooth cursor motion and new backgrou
 - **Changes your background** after recording: blur, colours, your own picture, or no background at all.
 - **Zooms by itself** to where you click, and smooths the cursor.
 - **Styles the video** with backgrounds, shadows, click effects and motion blur.
-- **Edits by itself** when you connect an AI assistant: cuts idle time, zooms, adds music and renders.
+- An AI assistant can cut idle time, add zooms and music, and export the video.
 - **Exports** MP4 up to 4K and 120 fps, or GIF.
 - **Stays private:** no account, no watermark, no telemetry. The app makes no network connections, and finding the person in your camera picture happens on your PC.
 
@@ -69,10 +69,15 @@ Record something, then ask: *"Edit my last recording and export it."* The assist
 | `edit` | Trims, cuts, zooms, restyles and composes music; `auto` does all of it in one call |
 | `export` | Renders MP4 or GIF next to the recording |
 
-- **Music** is composed on your PC in four moods (calm, focus, upbeat, cinematic). It uses no samples, and it gets quieter while you speak.
-- **Nothing is lost.** Cuts are marks in the project. Open the recording to see them on the timeline or bring them back.
-- **Close the recording in the editor first.** Otherwise the editor's next save replaces the assistant's changes.
-- **What your assistant sees:** Open Loom itself still makes no network connections, but whatever the tools answer (names, times, and pictures when asked) goes to the assistant you connected.
+Music is composed on your PC in four moods: calm, focus, upbeat and cinematic. It gets quieter while you speak.
+
+Cuts do not change the recorded files. The timeline shows them, and **Undo cuts** removes them.
+
+Close the recording in the editor before an assistant edits it. Otherwise the editor's next save replaces the
+assistant's changes.
+
+Open Loom makes no network connections, but your assistant receives what the tools answer: recording names,
+times, and pictures when it asks for them.
 
 ## Good to know
 

@@ -1,7 +1,7 @@
 //! Composes background music: chords, bass, keys, a melody and drums, all synthesised here.
 //!
-//! No samples and no downloads, so every song is free to use. The same mood, length and seed
-//! always give the same song. A song is made one bar at a time, so long ones need little memory.
+//! The same mood, length and seed always give the same song. Songs are written one bar at a time,
+//! so memory use does not grow with length.
 
 use std::path::Path;
 
@@ -119,7 +119,7 @@ struct Style {
     swing: f64,
 }
 
-/// Small repeatable random numbers.
+/// Seeded xorshift random numbers.
 struct Dice(u64);
 
 impl Dice {
@@ -148,7 +148,7 @@ struct Parts {
     melody: bool,
 }
 
-/// Eight-bar sections: build up, tune, breathe, tune again. The ends are always calm.
+/// Arrange the song in eight-bar sections, with only pad and keys at the start and end.
 fn parts(bar: usize, bars: usize) -> Parts {
     let edge = if bars >= 16 { 4 } else { usize::from(bars >= 4) };
     let inside = bar >= edge && bar + 1 < bars;
@@ -176,7 +176,7 @@ pub fn compose(path: &Path, mood: Mood, seconds: f64, seed: u64) -> Result<(), h
         for frame in bar.iter().take(total - written) {
             let left = ((total - 1 - written) as f64 / fade).min(1.0) as f32;
             for s in frame {
-                // Rounds off peaks instead of clipping them.
+                // tanh limits peaks without hard clipping.
                 out.write_sample(((s * left * left).tanh() * 32_000.0) as i16)?;
             }
             written += 1;
@@ -278,7 +278,7 @@ impl Song {
         }
     }
 
-    /// Wanders in small steps and lands on a chord tone at the start of each bar.
+    /// Moves in small steps and starts each bar on a chord tone.
     fn play_melody(&mut self, chord: i32) {
         const RHYTHMS: [&[usize]; 4] = [&[0, 6, 8], &[0, 4, 6, 12], &[2, 8, 11], &[0, 8]];
         let rhythm = RHYTHMS[self.dice.below(RHYTHMS.len())];
