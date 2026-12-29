@@ -24,7 +24,7 @@ fn sound_starts_and_stops_at_once() {
         start_ms: 0.0,
         gain: 1.0,
     };
-    let playing = Playback::start(vec![input], 200.0).unwrap();
+    let playing = Playback::start(vec![input], 200.0, None, 0.0).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let t0 = Instant::now();
     drop(playing);

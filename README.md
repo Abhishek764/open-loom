@@ -18,6 +18,7 @@ then polish the video with automatic zoom, smooth cursor motion and new backgrou
 - **Changes your background** after recording: blur, colours, your own picture, or no background at all.
 - **Zooms by itself** to where you click, and smooths the cursor.
 - **Styles the video** with backgrounds, shadows, click effects and motion blur.
+- **Edits by itself** when you connect an AI assistant: cuts idle time, zooms, adds music and renders.
 - **Exports** MP4 up to 4K and 120 fps, or GIF.
 - **Stays private:** no account, no watermark, no telemetry. The app makes no network connections, and finding the person in your camera picture happens on your PC.
 
@@ -38,6 +39,41 @@ You need Windows 10 version 2004 or later, 64-bit.
 
 Double-click the camera bubble to change its size; drag it to move it. Its place carries over to the video.
 
+## Edit with an AI assistant
+
+Open Loom has a built-in [MCP](https://modelcontextprotocol.io) server, so coding assistants and other
+MCP clients can edit your recordings. Add this command to your assistant as a local (stdio) server:
+
+```
+%LOCALAPPDATA%\OpenLoom\current\open-loom.exe --mcp
+```
+
+Many clients take it as JSON. Write the full path, because `%LOCALAPPDATA%` is often not expanded:
+
+```json
+{
+  "mcpServers": {
+    "open-loom": {
+      "command": "C:\\Users\\you\\AppData\\Local\\OpenLoom\\current\\open-loom.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Record something, then ask: *"Edit my last recording and export it."* The assistant can:
+
+| Tool | Does |
+|---|---|
+| `look` | Describes a recording: clicks, speech, idle time, edits, and pictures if asked |
+| `edit` | Trims, cuts, zooms, restyles and composes music; `auto` does all of it in one call |
+| `export` | Renders MP4 or GIF next to the recording |
+
+- **Music** is composed on your PC in four moods (calm, focus, upbeat, cinematic). It uses no samples, and it gets quieter while you speak.
+- **Nothing is lost.** Cuts are marks in the project. Open the recording to see them on the timeline or bring them back.
+- **Close the recording in the editor first.** Otherwise the editor's next save replaces the assistant's changes.
+- **What your assistant sees:** Open Loom itself still makes no network connections, but whatever the tools answer (names, times, and pictures when asked) goes to the assistant you connected.
+
 ## Good to know
 
 - Open Loom is young. Try a short recording before an important one, and please [report problems](https://github.com/Abhishek764/open-loom/issues).
@@ -45,7 +81,7 @@ Double-click the camera bubble to change its size; drag it to move it. Its place
 - The live bubble shows your real room. The new background appears in the editor and the export.
 - Recordings are kept in `%LOCALAPPDATA%\Open Loom\Projects`.
 
-Still to come: teleprompter, drawing while recording, captions, cuts and speed changes. See the [roadmap](docs/ROADMAP.md).
+Still to come: teleprompter, drawing while recording, captions, cutting by hand and speed changes. See the [roadmap](docs/ROADMAP.md).
 
 ## Build it yourself
 

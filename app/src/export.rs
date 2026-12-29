@@ -2,6 +2,7 @@
 
 use crate::pictures;
 use openloom_compositor::Compositor;
+use openloom_core::cuts::source_at;
 use openloom_core::project::Project;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,13 +84,41 @@ pub fn audio_inputs(p: &Project) -> Vec<openloom_media::AudioInput> {
         .collect()
 }
 
+/// The project's music, unless muted.
+pub fn music_input(p: &Project) -> Option<openloom_media::AudioInput> {
+    let music = p.music.as_ref().filter(|m| !m.muted)?;
+    Some(openloom_media::AudioInput {
+        path: p.music_path()?,
+        start_ms: 0.0,
+        gain: music.gain,
+    })
+}
+
+/// Compose the project's music for the finished video's length, unless it already fits.
+pub fn fit_music(p: &Project) -> Result<(), String> {
+    const CLOSE_ENOUGH_MS: f64 = 20.0;
+    let (Some(input), Some(music)) = (music_input(p), &p.music) else {
+        return Ok(());
+    };
+    let Some(mood) = openloom_music::Mood::named(&music.mood) else {
+        return Ok(());
+    };
+    let path = input.path.clone();
+    let length = openloom_media::AudioMix::load(&[input]).map_or(0.0, |m| m.duration_ms());
+    if (length - p.output_ms()).abs() < CLOSE_ENOUGH_MS {
+        return Ok(());
+    }
+    openloom_music::compose(&path, mood, p.output_ms() / 1000.0, music.seed)
+        .map_err(|e| format!("Could not write the music: {e}"))
+}
+
 /// The sound to export; `None` when there is none.
-fn audio_mix(p: &Project) -> Result<Option<openloom_media::AudioMix>, String> {
-    let inputs = audio_inputs(p);
-    if inputs.is_empty() {
+fn soundtrack(p: &Project) -> Result<Option<openloom_media::Soundtrack>, String> {
+    let (inputs, music) = (audio_inputs(p), music_input(p));
+    if inputs.is_empty() && music.is_none() {
         return Ok(None);
     }
-    openloom_media::AudioMix::load(&inputs)
+    openloom_media::Soundtrack::load(&inputs, music)
         .map(Some)
         .map_err(|e| format!("Could not read the sound: {e}"))
 }
@@ -115,16 +144,16 @@ trait Sink {
 
 struct Mp4 {
     writer: openloom_media::VideoWriter,
-    mix: Option<openloom_media::AudioMix>,
+    mix: Option<openloom_media::Soundtrack>,
     sound: Vec<f32>,
     fps: u32,
-    from_ms: f64,
+    kept: Vec<(f64, f64)>,
 }
 
 impl Mp4 {
     fn create(p: &Project, o: &Options, (w, h): (u32, u32), fps: u32) -> Result<Mp4, String> {
         let bitrate = openloom_media::writer_bitrate(w, h, fps);
-        let mix = audio_mix(p)?;
+        let mix = soundtrack(p)?;
         let mut opts = openloom_media::WriterOptions::new(w, h, fps);
         opts.bitrate = Some(match o.quality {
             Quality::High => bitrate * 3 / 2,
@@ -137,7 +166,7 @@ impl Mp4 {
             mix,
             sound: Vec::new(),
             fps,
-            from_ms: p.trim_start,
+            kept: p.kept(),
         })
     }
 }
@@ -153,10 +182,8 @@ impl Sink for Mp4 {
         let sound_until = |i: usize| (i as u64 * rate) / self.fps as u64;
         let n = (sound_until(i + 1) - sound_until(i)) as usize;
         self.sound.resize(n * 2, 0.0);
-        mix.render(
-            self.from_ms + sound_until(i) as f64 * 1000.0 / rate as f64,
-            &mut self.sound,
-        );
+        let at = sound_until(i) as f64 * 1000.0 / rate as f64;
+        mix.render(source_at(&self.kept, at), at, &mut self.sound);
         self.writer
             .push_audio(&self.sound)
             .map_err(|e| format!("Sound encoder stopped: {e}"))
@@ -223,6 +250,9 @@ pub fn output_fps(o: &Options) -> u32 {
 fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let size = output_size(p, o);
     let fps = output_fps(o);
+    if o.format == Format::Mp4 {
+        fit_music(p)?;
+    }
     let sink: Box<dyn Sink> = match o.format {
         Format::Mp4 => Box::new(Mp4::create(p, o, size, fps)?),
         Format::Gif => Box::new(Gif::create(o, size, fps)?),
@@ -235,6 +265,42 @@ fn run(p: &Project, o: &Options, st: &Mutex<Status>, cancel: &AtomicBool) -> Res
     done.map(|()| o.path.clone())
 }
 
+fn compositor(p: &Project) -> Result<Compositor, String> {
+    let mut gpu = Compositor::headless().map_err(|e| e.to_string())?;
+    if let Some(picture) = pictures::load_backdrop(p, gpu.max_side()) {
+        let picture = picture?;
+        gpu.set_backdrop(picture.width(), picture.height(), &picture);
+    }
+    Ok(gpu)
+}
+
+/// The recording's pictures at `times`, decoded ahead.
+fn frames_at(p: &Project, times: &Arc<[f64]>) -> pictures::Stream {
+    let times = times.clone();
+    pictures::Stream::new(Arc::new(p.clone()), (0..times.len()).map(move |i| times[i]))
+}
+
+/// The edited video's pictures at `times` on the recording clock, `height` pixels high.
+pub fn stills(p: &Project, times: &[f64], height: u32) -> Result<Vec<image::RgbImage>, String> {
+    let motion = openloom_core::motion::compute(p);
+    let (w, h) = openloom_compositor::canvas_size(p, height);
+    let mut gpu = compositor(p)?;
+    let mut frames = frames_at(p, &times.into());
+    let mut out = Vec::new();
+    for &t in times {
+        frames.next()?.apply(&mut gpu);
+        gpu.submit(p, &motion, t, (w, h));
+        let read = gpu.receive(|bgra, stride| {
+            image::RgbImage::from_fn(w, h, |x, y| {
+                let at = y as usize * stride + x as usize * 4;
+                image::Rgb([bgra[at + 2], bgra[at + 1], bgra[at]])
+            })
+        });
+        out.push(read.ok_or("nothing was drawn")?.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
 fn draw_all(
     p: &Project,
     size: (u32, u32),
@@ -244,19 +310,16 @@ fn draw_all(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let motion = openloom_core::motion::compute(p);
-    let span = (p.trim_end - p.trim_start).max(1.0);
-    let total = ((span / 1000.0) * fps as f64).ceil().max(1.0) as usize;
+    let total = ((p.output_ms() / 1000.0) * fps as f64).ceil().max(1.0) as usize;
     if let Ok(mut s) = st.lock() {
         s.total = total;
     }
-    let mut gpu = Compositor::headless().map_err(|e| e.to_string())?;
-    if let Some(picture) = pictures::load_backdrop(p, gpu.max_side()) {
-        let picture = picture?;
-        gpu.set_backdrop(picture.width(), picture.height(), &picture);
-    }
-    let start = p.trim_start;
-    let time = move |i: usize| start + i as f64 * 1000.0 / fps as f64;
-    let mut frames = pictures::Stream::new(Arc::new(p.clone()), (0..total).map(time));
+    let mut gpu = compositor(p)?;
+    let kept = p.kept();
+    let times: Arc<[f64]> = (0..total)
+        .map(|i| source_at(&kept, i as f64 * 1000.0 / fps as f64))
+        .collect();
+    let mut frames = frames_at(p, &times);
 
     let mut written = 0;
     let mut write_next = |gpu: &mut Compositor| -> Result<bool, String> {
@@ -270,12 +333,12 @@ fn draw_all(
         }
         Ok(true)
     };
-    for i in 0..total {
+    for &t in times.iter() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Export cancelled".into());
         }
         frames.next()?.apply(&mut gpu);
-        gpu.submit(p, &motion, time(i), size);
+        gpu.submit(p, &motion, t, size);
         if gpu.is_full() {
             write_next(&mut gpu)?;
         }
@@ -373,6 +436,73 @@ mod tests {
         p.settings.camera.background = CameraBackground::Remove;
         let (colour, _) = middle_of_export(&p, 30);
         assert!(is(colour, RED), "{colour:?}");
+    }
+
+    /// A second of silence or tone in a WAV file, 48 kHz mono.
+    fn write_sound(path: &Path, seconds: f64, at: impl Fn(f64) -> f32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..(seconds * 48_000.0) as usize {
+            w.write_sample((at(i as f64 / 48_000.0) * 32_000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[test]
+    fn cut_time_is_missing_from_the_exported_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        p.cuts = vec![openloom_core::cuts::Cut {
+            start_ms: 100.0,
+            end_ms: 300.0,
+        }];
+        let (_, frames) = middle_of_export(&p, 30);
+        assert_eq!(frames, 9, "300 ms at 30 fps");
+    }
+
+    #[test]
+    fn music_reaches_the_exported_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        write_sound(&dir.path().join("music.wav"), 0.5, |t| {
+            (t * 440.0 * std::f64::consts::TAU).sin() as f32 * 0.5
+        });
+        p.music = Some(openloom_core::project::Music {
+            file: "music.wav".into(),
+            mood: "calm".into(),
+            seed: 1,
+            gain: 1.0,
+            muted: false,
+        });
+        middle_of_export(&p, 30);
+        let bytes = std::fs::read(dir.path().join("out.mp4")).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"mp4a"), "no sound track");
+    }
+
+    #[test]
+    fn music_is_composed_again_when_the_length_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path());
+        let path = dir.path().join("music.wav");
+        openloom_music::compose(&path, openloom_music::Mood::Calm, 9.0, 1).unwrap();
+        p.music = Some(openloom_core::project::Music {
+            file: "music.wav".into(),
+            mood: "calm".into(),
+            seed: 1,
+            gain: 1.0,
+            muted: false,
+        });
+        middle_of_export(&p, 30);
+        assert_eq!(
+            hound::WavReader::open(&path).unwrap().duration(),
+            24_000,
+            "half a second"
+        );
     }
 
     #[test]

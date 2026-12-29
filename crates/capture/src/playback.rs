@@ -1,7 +1,7 @@
 //! Plays a recording's mixed sound through the speakers while the editor previews it.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use openloom_media::{AudioInput, AudioMix};
+use openloom_media::{AudioInput, Soundtrack};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,15 +18,21 @@ pub struct Playback {
 }
 
 impl Playback {
-    /// Play `inputs` mixed together from `from_ms` on the recording clock.
-    pub fn start(inputs: Vec<AudioInput>, from_ms: f64) -> Result<Playback, String> {
+    /// Play `inputs` mixed together from `from_ms` on the recording clock, over `music` from
+    /// `music_ms` on the finished video's clock.
+    pub fn start(
+        inputs: Vec<AudioInput>,
+        from_ms: f64,
+        music: Option<AudioInput>,
+        music_ms: f64,
+    ) -> Result<Playback, String> {
         let (stop, stopped) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         // cpal streams must stay on the thread that built them.
-        let thread = std::thread::spawn(move || match open(&inputs) {
+        let thread = std::thread::spawn(move || match open(&inputs, music) {
             Ok(out) => {
                 let _ = ready_tx.send(Ok(()));
-                feed(out, from_ms, &stopped);
+                feed(out, (from_ms, music_ms), &stopped);
             }
             Err(e) => {
                 let _ = ready_tx.send(Err(e));
@@ -53,11 +59,11 @@ struct Output {
     // Playing stops when the stream is dropped.
     _stream: cpal::Stream,
     queue: SyncSender<Vec<f32>>,
-    mix: AudioMix,
+    mix: Soundtrack,
     rate: u32,
 }
 
-fn open(inputs: &[AudioInput]) -> Result<Output, String> {
+fn open(inputs: &[AudioInput], music: Option<AudioInput>) -> Result<Output, String> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("no speakers found")?;
@@ -67,7 +73,9 @@ fn open(inputs: &[AudioInput]) -> Result<Output, String> {
     }
     let config: cpal::StreamConfig = supported.config();
     let (rate, channels) = (config.sample_rate, config.channels as usize);
-    let mix = AudioMix::load(inputs).map_err(|e| e.to_string())?.at_rate(rate);
+    let mix = Soundtrack::load(inputs, music)
+        .map_err(|e| e.to_string())?
+        .at_rate(rate);
     let (queue, chunks) = mpsc::sync_channel::<Vec<f32>>(QUEUE);
     let mut current = Vec::new().into_iter();
     let mut next_sample = move || {
@@ -108,15 +116,15 @@ fn open(inputs: &[AudioInput]) -> Result<Output, String> {
 }
 
 /// Keep the queue full until told to stop.
-fn feed(mut out: Output, from_ms: f64, stopped: &mpsc::Receiver<()>) {
+fn feed(mut out: Output, (from_ms, music_ms): (f64, f64), stopped: &mpsc::Receiver<()>) {
     let frames = out.rate as usize * CHUNK_MS / 1000;
     let mut played = 0u64;
     let mut waiting: Option<Vec<f32>> = None;
     loop {
         let chunk = waiting.take().unwrap_or_else(|| {
             let mut chunk = vec![0.0; frames * 2];
-            out.mix
-                .render(from_ms + played as f64 * 1000.0 / out.rate as f64, &mut chunk);
+            let at = played as f64 * 1000.0 / out.rate as f64;
+            out.mix.render(from_ms + at, music_ms + at, &mut chunk);
             played += frames as u64;
             chunk
         });

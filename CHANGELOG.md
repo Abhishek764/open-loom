@@ -3,6 +3,14 @@
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, minor versions may change
 how projects are saved.
 
+## Unreleased
+
+### Added
+
+- An MCP server (`open-loom.exe --mcp`), so an AI assistant can edit and export recordings.
+- Background music composed on your PC, in four moods. It gets quieter while you speak.
+- Idle time can be cut from the finished video. The timeline shows the cuts and can bring them back.
+
 ## 0.2.0
 
 ### Added
