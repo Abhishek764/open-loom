@@ -139,3 +139,72 @@ fn a_mix_can_be_made_at_the_speakers_own_rate() {
     assert_eq!(out[22_000 * 2], 0.0);
     assert!((out[22_200 * 2] - 0.5).abs() < 0.01, "{}", out[22_200 * 2]);
 }
+
+mod soundtrack {
+    use openloom_media::{levels, AudioInput, Soundtrack, MIX_RATE};
+    use std::path::Path;
+
+    fn write(path: &Path, seconds: usize, at: impl Fn(usize) -> f32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: MIX_RATE,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..seconds * MIX_RATE as usize {
+            w.write_sample(at(i)).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// 1 for one half of each cycle and -1 for the other, so its level equals its loudness.
+    fn square(i: usize) -> f32 {
+        if (i / 100).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        }
+    }
+
+    #[test]
+    fn music_steps_back_under_speech_and_returns_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (voice, music) = (dir.path().join("voice.wav"), dir.path().join("music.wav"));
+        let second = MIX_RATE as usize;
+        // "Speech" is a quiet hum from 2 s to 3 s; the music never stops.
+        write(&voice, 6, |i| {
+            if (2 * second..3 * second).contains(&i) {
+                0.02 * square(i)
+            } else {
+                0.0
+            }
+        });
+        write(&music, 6, |i| 0.5 * square(i));
+        let input = |path: &Path| AudioInput {
+            path: path.to_path_buf(),
+            start_ms: 0.0,
+            gain: 1.0,
+        };
+        let mut s = Soundtrack::load(&[input(&voice)], Some(input(&music))).unwrap();
+        let mut loudness = Vec::new();
+        let mut chunk = vec![0.0; second / 100 * 2];
+        for i in 0..600 {
+            s.render(i as f64 * 10.0, i as f64 * 10.0, &mut chunk);
+            loudness.push(chunk.iter().fold(0.0f32, |a, b| a.max(b.abs())));
+        }
+        assert!((loudness[150] - 0.5).abs() < 0.02, "alone: {}", loudness[150]);
+        assert!(loudness[280] < 0.2, "under speech: {}", loudness[280]);
+        assert!(loudness[590] > 0.45, "after speech: {}", loudness[590]);
+    }
+
+    #[test]
+    fn levels_follow_the_loudness_of_a_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        write(&path, 2, |i| if i < MIX_RATE as usize { 0.0 } else { 0.5 * square(i) });
+        let l = levels(&path, 100.0).unwrap();
+        assert_eq!(l.len(), 20);
+        assert!(l[5] < 0.001 && (l[15] - 0.5).abs() < 0.1, "{l:?}");
+    }
+}

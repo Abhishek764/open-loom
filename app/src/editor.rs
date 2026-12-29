@@ -46,6 +46,8 @@ struct ExportDialog {
 
 /// How long the preview keeps redrawing after the last change, so late pictures appear.
 const SETTLE_MS: f32 = 400.0;
+/// Closer to a cut than this counts as past it.
+const CUT_TOLERANCE_MS: f64 = 1.0;
 /// Highest preview, in pixels.
 const MAX_PREVIEW: u32 = 1440;
 
@@ -170,6 +172,7 @@ impl Editor {
         self.last_tick = now;
         if self.playing {
             self.t += dt;
+            self.skip_cuts();
             if self.t >= self.project.trim_end {
                 self.t = self.project.trim_end;
                 self.playing = false;
@@ -306,12 +309,23 @@ impl Editor {
         self.last_tick = Instant::now();
     }
 
+    /// Jump over the part being played when the finished video leaves it out.
+    fn skip_cuts(&mut self) {
+        let next = self.project.source_at(self.project.output_at(self.t));
+        if next > self.t + CUT_TOLERANCE_MS {
+            self.t = next;
+            self.sound = None;
+            self.start_sound();
+        }
+    }
+
     fn start_sound(&mut self) {
         let inputs = export::audio_inputs(&self.project);
-        if inputs.is_empty() {
+        let music = export::music_input(&self.project);
+        if inputs.is_empty() && music.is_none() {
             return;
         }
-        match Playback::start(inputs, self.t) {
+        match Playback::start(inputs, self.t, music, self.project.output_at(self.t)) {
             Ok(p) => self.sound = Some(p),
             Err(e) => self.message = Some(format!("Could not play the sound: {e}")),
         }
@@ -564,11 +578,15 @@ impl Editor {
     }
 
     fn sound_panel(&mut self, ui: &mut egui::Ui) {
-        if self.project.audio.is_empty() {
+        if self.project.audio.is_empty() && self.project.music.is_none() {
             ui.add_space(8.0);
             ui.label(RichText::new("This recording has no sound.").color(MUTED));
         }
         let mut changed = false;
+        if let Some(m) = &mut self.project.music {
+            section(ui, "Music");
+            changed |= volume(ui, &mut m.gain, &mut m.muted);
+        }
         for a in &mut self.project.audio {
             section(
                 ui,
@@ -577,10 +595,7 @@ impl Editor {
                     AudioKind::System => "System sound",
                 },
             );
-            let before = (a.gain, a.muted);
-            ui.checkbox(&mut a.muted, "Mute");
-            ui.add_enabled_ui(!a.muted, |ui| labeled_slider(ui, "Volume", &mut a.gain, 0.0..=2.0, 1.0));
-            changed |= before != (a.gain, a.muted);
+            changed |= volume(ui, &mut a.gain, &mut a.muted);
         }
         if changed && self.playing {
             self.sound = None;
@@ -777,14 +792,23 @@ impl Editor {
             ui.label(
                 RichText::new(format!(
                     "{} / {}",
-                    fmt_time(self.t - self.project.trim_start),
-                    fmt_time(self.project.trim_end - self.project.trim_start)
+                    fmt_time(self.project.output_at(self.t)),
+                    fmt_time(self.project.output_ms())
                 ))
                 .monospace(),
             );
             ui.separator();
             if ui.button("+ Add Zoom").clicked() {
                 self.add_zoom_at(self.t);
+            }
+            if !self.project.cuts.is_empty()
+                && ui
+                    .button("Undo cuts")
+                    .on_hover_text("Bring back the darkened parts")
+                    .clicked()
+            {
+                self.project.cuts.clear();
+                self.playing = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let fit = (ui.available_width() - 40.0).max(100.0) / (dur as f32 / 1000.0);
@@ -861,6 +885,16 @@ impl Editor {
                 FontId::proportional(13.0),
                 TEXT,
             );
+            for c in &self.project.cuts {
+                let (a, b) = (
+                    c.start_ms.max(self.project.trim_start),
+                    c.end_ms.min(self.project.trim_end),
+                );
+                if b > a {
+                    let gone = Rect::from_min_max(Pos2::new(to_x(a), video.min.y), Pos2::new(to_x(b), video.max.y));
+                    p.rect_filled(gone, CornerRadius::ZERO, BG.gamma_multiply(0.8));
+                }
+            }
             for c in &self.project.clicks {
                 let x = to_x(c.t_ms);
                 p.circle_filled(Pos2::new(x, video.max.y - 8.0), 2.5, Color32::from_white_alpha(170));
@@ -1240,6 +1274,14 @@ impl Editor {
             }
         }
     }
+}
+
+/// Mute and volume of one track; true when either changed.
+fn volume(ui: &mut egui::Ui, gain: &mut f32, muted: &mut bool) -> bool {
+    let before = (*gain, *muted);
+    ui.checkbox(muted, "Mute");
+    ui.add_enabled_ui(!*muted, |ui| labeled_slider(ui, "Volume", gain, 0.0..=2.0, 1.0));
+    before != (*gain, *muted)
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {

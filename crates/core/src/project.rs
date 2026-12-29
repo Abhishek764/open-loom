@@ -1,5 +1,6 @@
 //! A recording plus every edit made to it.
 
+use crate::cuts::Cut;
 use crate::motion::{MotionPreset, SpringParams};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -67,6 +68,18 @@ pub struct AudioClip {
     pub kind: AudioKind,
     pub start_ms: f64,
     pub end_ms: f64,
+    pub gain: f32,
+    pub muted: bool,
+}
+
+/// Background music. It runs on the finished video's clock, so cuts never make it skip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Music {
+    /// File name inside the project folder.
+    pub file: String,
+    /// What it was composed from, so it can be made again when the video's length changes.
+    pub mood: String,
+    pub seed: u64,
     pub gain: f32,
     pub muted: bool,
 }
@@ -262,6 +275,9 @@ pub struct Project {
     pub zooms: Vec<ZoomSegment>,
     pub trim_start: f64,
     pub trim_end: f64,
+    /// Stretches the finished video skips.
+    #[serde(default)]
+    pub cuts: Vec<Cut>,
     pub settings: Settings,
     /// Screen video, one clip per stretch between pauses.
     #[serde(default)]
@@ -272,6 +288,8 @@ pub struct Project {
     /// Microphone and system sound tracks.
     #[serde(default)]
     pub audio: Vec<AudioClip>,
+    #[serde(default)]
+    pub music: Option<Music>,
     /// Webcam video. One file for the whole recording: it stops while paused, like the clock.
     #[serde(default)]
     pub camera: Option<VideoClip>,
@@ -295,10 +313,12 @@ impl Project {
             zooms: Vec::new(),
             trim_start: 0.0,
             trim_end: 0.0,
+            cuts: Vec::new(),
             settings: Settings::default(),
             screen: Vec::new(),
             crop: None,
             audio: Vec::new(),
+            music: None,
             camera: None,
             images: Vec::new(),
             folder: None,
@@ -339,6 +359,11 @@ impl Project {
     /// Full path of audio track `i`, once the project has a folder.
     pub fn audio_path(&self, i: usize) -> Option<PathBuf> {
         Some(self.folder.as_ref()?.join(&self.audio.get(i)?.file))
+    }
+
+    /// Full path of the music, once the project has a folder.
+    pub fn music_path(&self) -> Option<PathBuf> {
+        Some(self.folder.as_ref()?.join(&self.music.as_ref()?.file))
     }
 
     /// Full path of screen clip `i`, once the project has a folder.

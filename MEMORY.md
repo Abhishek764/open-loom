@@ -18,9 +18,11 @@ Last updated: 2026-12-29.
 - Checks: `sh scripts/check.sh`. App checks: `--selftest-export [--open <project>]`, `--open <project> --play` (preview smoothness), `--selftest-record [--camera] [--120] [--keep]`.
 - Projects live in `%LOCALAPPDATA%\Open Loom\Projects` (Controlled Folder Access blocks unsigned apps from Videos). Override with `OPENLOOM_PROJECTS`.
 
+- `--selftest-record` needs something moving on screen: an idle screen ends the file early and the frame count then looks too low.
+
 ## Done
 
-- Workspace: `app`, `crates/core`, `crates/capture`, `crates/media`, `crates/compositor`, `crates/matte`.
+- Workspace: `app`, `crates/core`, `crates/capture`, `crates/media`, `crates/compositor`, `crates/matte`, `crates/music`.
 - `crates/compositor`: one wgpu shader draws the preview and the export. `app/src/pictures.rs` decodes ahead on its own thread.
 - `crates/matte`: MediaPipe selfie segmentation through `tract` (CPU) finds the person for camera backgrounds.
 - `crates/media` writes MP4 straight through a Media Foundation sink writer, which waits when the encoder is behind.
@@ -35,6 +37,8 @@ Last updated: 2026-12-29.
 - Sound in the preview (`openloom_capture::playback`), volume and mute per track.
 - Icon drawn from `assets/icon.svg`; `assets/icon-small.svg` is the cut for 40 px and below.
 - Icon, Windows resources, Velopack installer, CI and release workflows.
+- MCP server: `--mcp` runs `app/src/mcp.rs` (protocol) with the tools in `app/src/assist.rs`.
+- `Project::cuts` are skipped by the export and the preview; `Project::music` runs on the finished video's clock and ducks under speech (`Soundtrack` in `crates/media/src/mix.rs`).
 - Releases: a tag makes a draft with installer, portable zip and licence notices; see `CONTRIBUTING.md`.
 
 ## Next

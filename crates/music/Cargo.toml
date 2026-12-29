@@ -1,0 +1,13 @@
+[package]
+name = "openloom-music"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Composes background music for Open Loom"
+
+[dependencies]
+hound = "3.5.1"
+
+[dev-dependencies]
+tempfile = "3"

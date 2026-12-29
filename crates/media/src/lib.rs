@@ -11,7 +11,7 @@ mod reader;
 mod writer;
 mod yuv;
 
-pub use mix::{AudioInput, AudioMix, MIX_RATE};
+pub use mix::{levels, AudioInput, AudioMix, Soundtrack, MIX_RATE};
 pub use reader::VideoReader;
 pub use writer::{suggested_bitrate as writer_bitrate, VideoWriter, WriterOptions};
 

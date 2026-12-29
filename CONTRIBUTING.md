@@ -20,11 +20,12 @@ The first build takes several minutes.
 
 | Path | What it does |
 |---|---|
-| `app` | The window: start screen, recording bar, camera bubble, editor, export |
+| `app` | The window: start screen, recording bar, camera bubble, editor, export, and the MCP server (`mcp.rs`, `assist.rs`) |
 | `crates/core` | Projects and the motion engine (zoom, cursor). No Windows code |
 | `crates/capture` | Records the screen, sound and camera on one clock |
 | `crates/media` | Reads and writes video through Media Foundation, mixes sound |
 | `crates/compositor` | Draws finished frames on the GPU, for both preview and export |
+| `crates/music` | Composes background music |
 | `crates/matte` | Finds the person in webcam pictures |
 
 The plan is in [docs/ROADMAP.md](docs/ROADMAP.md).

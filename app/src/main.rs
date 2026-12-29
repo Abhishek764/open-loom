@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assist;
 mod bubble;
 mod capture;
 mod editor;
 mod export;
+mod mcp;
 mod pictures;
 mod sample;
 mod selftest;
@@ -1089,6 +1091,11 @@ fn main() -> eframe::Result<()> {
         .and_then(|s| s.parse::<f64>().ok());
 
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--mcp") {
+        let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+        let served = mcp::serve(input, output, &mut assist::Editor::default());
+        std::process::exit(if served.is_ok() { 0 } else { 1 });
+    }
     if has("--selftest-export") {
         let ok = match &open {
             Some(folder) => selftest::export_project(folder),
