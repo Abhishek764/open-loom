@@ -11,6 +11,12 @@ how projects are saved.
 - Background music composed on your PC, in four moods. It gets quieter while you speak.
 - Idle time can be cut from the finished video. The timeline shows the cuts, and "Undo cuts" removes them.
 
+### Changed
+
+- New look: glass panels over a woven backdrop, with coral for recording and amber for zooms.
+- A new icon.
+- The Ocean, Dusk and Mint backgrounds have new colours, and Clay replaces Violet. Older recordings that use them change too.
+
 ## 0.2.0
 
 ### Added

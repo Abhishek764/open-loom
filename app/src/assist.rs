@@ -129,7 +129,7 @@ impl Tools for Editor {
                     "music": {"enum": ["calm", "focus", "upbeat", "cinematic", "none"]},
                     "volume": {"type": "number", "description": "Music, 0-2"},
                     "seed": {"type": "integer", "description": "Another seed, another tune"},
-                    "style": {"type": "object", "description": "background: Ocean Dusk Mint Sunrise Lagoon Lemon Candy Night Violet Ember or a listed #hex; ratio: Auto 16:9 1:1 4:3 9:16; padding 0-0.2; roundness 0-0.15; shadow 0-100; cursor_size 1-8; clicks: None Default Ripple Ring Diffusion Spotlight Firework; motion_blur; camera: Hidden Bubble Full; camera_size 0.1-1; camera_at [x,y]; camera_background: Original Blur Remove or a background"},
+                    "style": {"type": "object", "description": "background: Ocean Dusk Mint Sunrise Lagoon Lemon Candy Night Clay Ember or a listed #hex; ratio: Auto 16:9 1:1 4:3 9:16; padding 0-0.2; roundness 0-0.15; shadow 0-100; cursor_size 1-8; clicks: None Default Ripple Ring Diffusion Spotlight Firework; motion_blur; camera: Hidden Bubble Full; camera_size 0.1-1; camera_at [x,y]; camera_background: Original Blur Remove or a background"},
                     "export": {"type": "boolean"}
                 }}
             },

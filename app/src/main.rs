@@ -5,6 +5,8 @@ mod bubble;
 mod capture;
 mod editor;
 mod export;
+mod glass;
+mod home;
 mod mcp;
 mod pictures;
 mod sample;
@@ -15,6 +17,7 @@ mod widgets;
 use capture::{RecordSettings, Recorder, Target, WinInfo};
 use eframe::egui_wgpu::RenderState;
 use egui::{vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
+use glass::Glass;
 use openloom_capture::camera::CameraFeed;
 use openloom_core::project;
 use openloom_media::camera::CameraInfo;
@@ -22,13 +25,10 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 use theme::*;
-use widgets::picker;
 
 pub const TITLE: &str = "Open Loom";
 
 const SHOT_AFTER: Duration = Duration::from_secs(4);
-/// Width of the panel with camera, sound and frame rate.
-const OPTIONS_WIDTH: f32 = 904.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -127,6 +127,7 @@ impl App {
     ) -> Result<Self, String> {
         theme::apply(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().ok_or("no graphics adapter found")?;
+        glass::install(&gpu);
         let mut app = App {
             screen: Screen::Home,
             mode: Mode::FullScreen,
@@ -413,238 +414,6 @@ impl App {
 
     // ---------- screens ----------
 
-    /// Camera, sound, frame rate and countdown, side by side.
-    fn recording_options(&mut self, ui: &mut egui::Ui) {
-        let caption = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(MUTED));
-        caption(ui, "Camera");
-        let name = self.camera.as_ref().map_or("Off", |c| c.name.as_str()).to_string();
-        let mut chosen = None;
-        picker(ui, "camera", 170.0, name, |ui| {
-            if ui.selectable_label(self.camera.is_none(), "Off").clicked() {
-                chosen = Some(None);
-            }
-            for c in &self.cameras {
-                if ui.selectable_label(self.camera.as_ref() == Some(c), &c.name).clicked() {
-                    chosen = Some(Some(c.clone()));
-                }
-            }
-        });
-        if let Some(c) = chosen {
-            self.choose_camera(c);
-        }
-        ui.separator();
-        caption(ui, "Microphone");
-        let name = self.mic.clone().unwrap_or_else(|| "Off".into());
-        picker(ui, "mic", 170.0, name, |ui| {
-            ui.selectable_value(&mut self.mic, None, "Off");
-            for m in &self.mics {
-                ui.selectable_value(&mut self.mic, Some(m.clone()), m);
-            }
-        });
-        ui.checkbox(&mut self.system_audio, "System sound");
-        ui.separator();
-        caption(ui, "FPS");
-        picker(ui, "fps", 62.0, self.fps.to_string(), |ui| {
-            for f in [30u32, 60, 120] {
-                ui.selectable_value(&mut self.fps, f, f.to_string());
-            }
-        });
-        ui.separator();
-        caption(ui, "Countdown");
-        picker(ui, "countdown", 62.0, format!("{}s", self.countdown_s), |ui| {
-            for s in [0u32, 3, 5] {
-                ui.selectable_value(&mut self.countdown_s, s, format!("{s}s"));
-            }
-        });
-    }
-
-    fn home(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(BG).inner_margin(egui::Margin::same(28)))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(34.0, 34.0)));
-                    ui.label(RichText::new(TITLE).size(20.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Open project…").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new()
-                                .set_directory(project::projects_root())
-                                .pick_folder()
-                            {
-                                match project::Project::load(&dir) {
-                                    Ok(p) => self.open_editor(p),
-                                    Err(e) => self.toast(format!("Could not open: {e}")),
-                                }
-                            }
-                        }
-                        if ui.button("Try the sample recording").clicked() {
-                            self.open_editor(sample::sample_project());
-                        }
-                    });
-                });
-                ui.add_space(26.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("What do you want to record?").size(22.0).strong());
-                    ui.label(RichText::new("Pick a source, then press REC.").color(MUTED));
-                });
-                ui.add_space(22.0);
-
-                // Mode tiles
-                let tile = vec2(200.0, 160.0);
-                let gap = 20.0;
-                let total = tile.x * 4.0 + gap * 3.0;
-                let start_x = ui.max_rect().center().x - total / 2.0;
-                let top = ui.cursor().min.y;
-                let mut clicked = None;
-                for (i, (m, label)) in [
-                    (Mode::FullScreen, "Full Screen"),
-                    (Mode::Custom, "Custom"),
-                    (Mode::Window, "Window"),
-                    (Mode::Camera, "Camera Only"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let r = Rect::from_min_size(Pos2::new(start_x + i as f32 * (tile.x + gap), top), tile);
-                    let resp = ui.interact(r, ui.id().with(("mode", i)), Sense::click());
-                    let sel = self.mode == m;
-                    let fill = if resp.hovered() { WIDGET } else { CARD };
-                    let p = ui.painter();
-                    p.rect_filled(r, CornerRadius::same(14), fill);
-                    p.rect_stroke(
-                        r,
-                        CornerRadius::same(14),
-                        Stroke::new(if sel { 2.0_f32 } else { 1.0 }, if sel { ACCENT } else { WIDGET }),
-                        StrokeKind::Inside,
-                    );
-                    mode_icon(
-                        p,
-                        m,
-                        Rect::from_center_size(r.center() - vec2(0.0, 18.0), vec2(96.0, 64.0)),
-                        sel,
-                    );
-                    p.text(
-                        r.center_bottom() - vec2(0.0, 28.0),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(17.0),
-                        TEXT,
-                    );
-                    if resp.clicked() {
-                        self.mode = m;
-                        clicked = Some(m);
-                    }
-                }
-                ui.allocate_space(vec2(ui.available_width(), tile.y + 26.0));
-                if clicked.is_some() {
-                    self.start_selected(ctx);
-                }
-
-                // Sources row
-                ui.vertical_centered(|ui| {
-                    // A set width keeps the panel centred.
-                    ui.allocate_ui(vec2(OPTIONS_WIDTH, 54.0), |ui| {
-                        egui::Frame::default()
-                            .fill(PANEL)
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(egui::Margin::symmetric(18, 12))
-                            .show(ui, |ui| {
-                                let row = egui::Layout::left_to_right(egui::Align::Center);
-                                let size = vec2(ui.available_width(), 28.0);
-                                ui.allocate_ui_with_layout(size, row, |ui| self.recording_options(ui));
-                            });
-                    });
-                    ui.add_space(18.0);
-                    let rec = ui.add_sized(
-                        vec2(150.0, 48.0),
-                        egui::Button::new(RichText::new("     REC").size(18.0).strong().color(Color32::WHITE))
-                            .fill(ACCENT)
-                            .corner_radius(CornerRadius::same(24)),
-                    );
-                    ui.painter()
-                        .circle_filled(rec.rect.center() - vec2(26.0, 0.0), 7.0, REC);
-                    ui.painter().circle_stroke(
-                        rec.rect.center() - vec2(26.0, 0.0),
-                        7.0,
-                        Stroke::new(1.5_f32, Color32::WHITE),
-                    );
-                    if rec.clicked() {
-                        self.start_selected(ctx);
-                    }
-                    ui.label(
-                        RichText::new("While recording: Ctrl+Alt+P pause / resume · Ctrl+Alt+S finish")
-                            .color(MUTED)
-                            .size(12.0),
-                    );
-                });
-
-                ui.add_space(18.0);
-                ui.label(RichText::new("Recent recordings").strong());
-                if self.recent.is_empty() {
-                    ui.label(RichText::new("Your recordings will appear here.").color(MUTED));
-                }
-                let mut open = None;
-                egui::ScrollArea::vertical()
-                    .max_height(ui.available_height())
-                    .show(ui, |ui| {
-                        for (name, path, _) in self.recent.iter().take(12) {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("▶").color(ACCENT_2));
-                                if ui.link(name).clicked() {
-                                    open = Some(path.clone());
-                                }
-                            });
-                        }
-                    });
-                if let Some(path) = open {
-                    match project::Project::load(&path) {
-                        Ok(p) => self.open_editor(p),
-                        Err(e) => self.toast(format!("Could not open: {e}")),
-                    }
-                }
-            });
-
-        // Window chooser
-        if let Some(list) = self.windows.clone() {
-            let mut close = false;
-            let mut pick = None;
-            egui::Window::new("Select a window to record")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-                .fixed_size(vec2(460.0, 380.0))
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        if list.is_empty() {
-                            ui.label(RichText::new("No windows found.").color(MUTED));
-                        }
-                        for w in &list {
-                            let txt = format!("{}   ({}×{})", w.title, w.w, w.h);
-                            if ui
-                                .add_sized(
-                                    vec2(430.0, 28.0),
-                                    egui::Button::new(txt).wrap_mode(egui::TextWrapMode::Truncate),
-                                )
-                                .clicked()
-                            {
-                                pick = Some(w.hwnd);
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            if let Some(h) = pick {
-                self.windows = None;
-                self.begin(ctx, Target::Window(h));
-            } else if close {
-                self.windows = None;
-            }
-        }
-    }
-
     fn pick_area(&mut self, ctx: &egui::Context) {
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut go: Option<Target> = None;
@@ -681,7 +450,7 @@ impl App {
                     ] {
                         p.rect_filled(r, CornerRadius::ZERO, dim);
                     }
-                    p.rect_stroke(s, CornerRadius::ZERO, Stroke::new(2.0_f32, ACCENT), StrokeKind::Outside);
+                    p.rect_stroke(s, CornerRadius::ZERO, Stroke::new(2.0_f32, TEXT), StrokeKind::Outside);
                     let kx = a.img_w as f32 / full.width();
                     let ky = a.img_h as f32 / full.height();
                     let (pw, ph) = ((s.width() * kx) as i32, (s.height() * ky) as i32);
@@ -697,10 +466,7 @@ impl App {
                             Pos2::new(s.max.x - 230.0, (s.max.y + 8.0).min(full.max.y - 40.0)),
                             vec2(230.0, 34.0),
                         );
-                        let ui_btn = ui.put(
-                            br,
-                            egui::Button::new(RichText::new("Start recording").color(Color32::WHITE)).fill(ACCENT),
-                        );
+                        let ui_btn = ui.put(br, primary("Start recording").corner_radius(CornerRadius::same(17)));
                         if ui_btn.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             go = Some(Target::Region {
                                 x: ((s.min.x - full.min.x) * kx) as i32,
@@ -745,19 +511,15 @@ impl App {
             _ => None,
         };
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
+            .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(16, 8)))
             .show(ctx, |ui| {
+                glass::backdrop(ctx, HOME_LIGHT);
+                let whole = Glass { radius: 0.0, ..PANE };
+                // The rim falls outside the window.
+                glass::panel(ui.painter(), ctx.screen_rect().expand(30.0), whole, HOME_LIGHT);
                 ui.horizontal_centered(|ui| {
                     if let Some(left) = counting {
-                        ui.label(
-                            RichText::new(format!("Recording starts in {}", left.as_secs() + 1))
-                                .size(16.0)
-                                .strong(),
-                        );
+                        ui.label(semibold(format!("Recording starts in {}", left.as_secs() + 1), 16.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Cancel").clicked() {
                                 cancel = true;
@@ -855,7 +617,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
-        [0.086, 0.09, 0.10, 1.0]
+        INK.to_normalized_gamma_f32()
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -894,9 +656,9 @@ impl eframe::App for App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
                         egui::Frame::default()
-                            .fill(WIDGET)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::symmetric(14, 8))
+                            .fill(POPUP)
+                            .corner_radius(CornerRadius::same(18))
+                            .inner_margin(egui::Margin::symmetric(18, 10))
                             .show(ui, |ui| {
                                 ui.label(msg.as_str());
                             });
@@ -935,81 +697,8 @@ impl eframe::App for App {
 fn logo(ctx: &egui::Context) -> egui::TextureHandle {
     let img = window_icon()
         .map(|i| egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba))
-        .unwrap_or_else(|| egui::ColorImage::new([1, 1], ACCENT));
+        .unwrap_or_else(|| egui::ColorImage::new([1, 1], REC));
     ctx.load_texture("logo", img, egui::TextureOptions::LINEAR)
-}
-
-fn mode_icon(p: &egui::Painter, m: Mode, r: Rect, sel: bool) {
-    let c = if sel { ACCENT_2 } else { TEXT };
-    let st = Stroke::new(2.5_f32, c);
-    match m {
-        Mode::FullScreen => {
-            let s = Rect::from_min_size(r.min, vec2(r.width(), r.height() - 12.0));
-            p.rect_stroke(s, CornerRadius::same(6), st, StrokeKind::Inside);
-            p.line_segment(
-                [Pos2::new(r.center().x, s.max.y), Pos2::new(r.center().x, r.max.y - 2.0)],
-                st,
-            );
-            p.line_segment(
-                [
-                    Pos2::new(r.center().x - 18.0, r.max.y - 1.0),
-                    Pos2::new(r.center().x + 18.0, r.max.y - 1.0),
-                ],
-                st,
-            );
-            for (a, b) in [
-                (s.left_top(), vec2(1.0, 1.0)),
-                (s.right_top(), vec2(-1.0, 1.0)),
-                (s.left_bottom(), vec2(1.0, -1.0)),
-                (s.right_bottom(), vec2(-1.0, -1.0)),
-            ] {
-                let o = a + b * 10.0;
-                p.line_segment([o, o + vec2(b.x * 10.0, 0.0)], Stroke::new(2.0_f32, c));
-                p.line_segment([o, o + vec2(0.0, b.y * 10.0)], Stroke::new(2.0_f32, c));
-            }
-        }
-        Mode::Custom => {
-            let s = r.shrink(4.0);
-            let dash = 8.0;
-            let edges = [
-                (s.left_top(), s.right_top()),
-                (s.right_top(), s.right_bottom()),
-                (s.right_bottom(), s.left_bottom()),
-                (s.left_bottom(), s.left_top()),
-            ];
-            for (a, b) in edges {
-                let len = (b - a).length();
-                let dir = (b - a) / len;
-                let mut d = 0.0;
-                while d < len {
-                    p.line_segment([a + dir * d, a + dir * (d + dash).min(len)], st);
-                    d += dash * 2.0;
-                }
-            }
-            p.circle_filled(s.center(), 6.0, c);
-        }
-        Mode::Camera => {
-            // Head and shoulders in a round bubble.
-            let c0 = r.center();
-            p.circle_stroke(c0, 32.0, st);
-            p.circle_stroke(c0 - vec2(0.0, 9.0), 9.0, st);
-            let shoulder = |i: i32| {
-                let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
-                c0 + vec2(17.0 * a.cos(), 22.0 + 15.0 * a.sin())
-            };
-            p.add(egui::Shape::line((0..=12).map(shoulder).collect(), st));
-        }
-        Mode::Window => {
-            p.rect_stroke(r, CornerRadius::same(6), st, StrokeKind::Inside);
-            p.line_segment(
-                [Pos2::new(r.min.x, r.min.y + 14.0), Pos2::new(r.max.x, r.min.y + 14.0)],
-                st,
-            );
-            for i in 0..3 {
-                p.circle_filled(Pos2::new(r.min.x + 10.0 + i as f32 * 9.0, r.min.y + 7.5), 2.5, c);
-            }
-        }
-    }
 }
 
 /// "Recording 2026-12-15 10.42.07" in UTC.
