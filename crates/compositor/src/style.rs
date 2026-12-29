@@ -2,21 +2,21 @@
 
 /// Gradient backgrounds.
 pub const GRADIENTS: &[(&str, [u32; 2])] = &[
-    ("Ocean", [0x2C67FF, 0x9E62FF]),
-    ("Dusk", [0xF727C3, 0x4870FF]),
-    ("Mint", [0x17EAD9, 0x6078EA]),
+    ("Ocean", [0x0B5FA5, 0x2EC4B6]),
+    ("Dusk", [0xF2473F, 0xFFB067]),
+    ("Mint", [0x17EAD9, 0x1E9E8A]),
     ("Sunrise", [0xFF8A00, 0xFD4060]),
     ("Lagoon", [0x77E7FD, 0x58FFC1]),
     ("Lemon", [0xFCF792, 0x5CFDC3]),
     ("Candy", [0xF7CDE1, 0x97F7F5]),
     ("Night", [0x102762, 0x16171A]),
-    ("Violet", [0xBB28FF, 0x0148FF]),
+    ("Clay", [0xC8553D, 0xF2D0A4]),
     ("Ember", [0xFF110D, 0xFF6A00]),
 ];
 
 /// Solid background colours.
 pub const SOLIDS: &[u32] = &[
-    0xFFFFFF, 0xF2EFE9, 0xFFD166, 0x06D6A0, 0x118AB2, 0x7B61FF, 0xEF476F, 0x1F2430, 0x0B0C10,
+    0xFFFFFF, 0xF2EFE9, 0xFFD166, 0x06D6A0, 0x118AB2, 0x2F6B5E, 0xEF476F, 0x1F2430, 0x0B0C10,
 ];
 
 /// Canvas ratios: plain ratios, then social-network presets.

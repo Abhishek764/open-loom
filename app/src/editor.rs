@@ -1,6 +1,7 @@
 //! The editor: live preview, settings panels, timeline with trim and zoom segments, export.
 
 use crate::export::{self, Format, Quality};
+use crate::glass;
 use crate::pictures::{self, Live};
 use crate::theme::*;
 use crate::widgets::{labeled_slider, swatches};
@@ -200,27 +201,47 @@ impl Editor {
             self.key = k;
         }
 
+        // Each panel's inner margin holds the gap around its glass and the space inside it.
+        const EDGE: egui::Margin = egui::Margin::same(GAP);
+        const TOP: egui::Margin = egui::Margin {
+            left: 26,
+            right: 20,
+            top: GAP + 8,
+            bottom: 8,
+        };
+        const SIDE: egui::Margin = egui::Margin {
+            left: 20,
+            right: GAP + 18,
+            top: GAP + 16,
+            bottom: GAP + 14,
+        };
+        const TIMELINE: egui::Margin = egui::Margin {
+            left: GAP + 16,
+            right: 18,
+            top: 14,
+            bottom: GAP + 10,
+        };
+        glass::backdrop(ctx, EDITOR_LIGHT);
+
         // Top bar
         egui::TopBottomPanel::top("ed-top")
-            .exact_height(50.0)
-            .frame(
-                egui::Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
-            )
+            .exact_height(66.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::default().inner_margin(TOP))
             .show(ctx, |ui| {
+                pane(ui, TOP, egui::Margin { bottom: 0, ..EDGE });
                 ui.horizontal_centered(|ui| {
                     if ui.button("+ New Recording").clicked() {
                         back = self.save();
                     }
                     ui.separator();
-                    ui.label(RichText::new(&self.project.name).strong());
+                    ui.label(semibold(&self.project.name, 14.0));
                     ui.label(RichText::new(format!("{}×{}", self.project.width, self.project.height)).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let exp = ui.add(
-                            egui::Button::new(RichText::new("Export").strong().color(Color32::WHITE))
-                                .fill(ACCENT)
-                                .min_size(vec2(96.0, 32.0)),
+                            primary("Export")
+                                .corner_radius(CornerRadius::same(17))
+                                .min_size(vec2(96.0, 34.0)),
                         );
                         if exp.clicked() && self.job.is_none() {
                             self.open_export_dialog();
@@ -234,14 +255,12 @@ impl Editor {
 
         // Settings panel
         egui::SidePanel::right("ed-side")
-            .exact_width(330.0)
+            .exact_width(350.0)
             .resizable(false)
-            .frame(
-                egui::Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 12)),
-            )
+            .show_separator_line(false)
+            .frame(egui::Frame::default().inner_margin(SIDE))
             .show(ctx, |ui| {
+                pane(ui, SIDE, egui::Margin { left: 0, ..EDGE });
                 if self.selected.is_some() {
                     self.zoom_panel(ui);
                 } else {
@@ -276,17 +295,17 @@ impl Editor {
 
         // Timeline
         egui::TopBottomPanel::bottom("ed-timeline")
-            .exact_height(214.0)
-            .frame(
-                egui::Frame::default()
-                    .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
-            )
-            .show(ctx, |ui| self.timeline(ui));
+            .exact_height(232.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::default().inner_margin(TIMELINE))
+            .show(ctx, |ui| {
+                pane(ui, TIMELINE, egui::Margin { top: 0, ..EDGE });
+                self.timeline(ui);
+            });
 
         // Preview
         egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(BG).inner_margin(egui::Margin::same(18)))
+            .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(GAP, GAP)))
             .show(ctx, |ui| self.preview(ui));
 
         self.export_ui(ctx);
@@ -700,9 +719,9 @@ impl Editor {
         let mut delete = false;
         let mut apply_all = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Zoom Settings").size(16.0).strong());
+            ui.label(semibold("Zoom", 16.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✕").clicked() {
+                if ui.button("×").clicked() {
                     close = true;
                 }
             });
@@ -868,14 +887,14 @@ impl Editor {
             p.rect_filled(
                 Rect::from_min_max(Pos2::new(to_x(0.0), video.min.y), Pos2::new(to_x(dur), video.max.y)),
                 CornerRadius::same(8),
-                Color32::from_rgb(0x24, 0x29, 0x38),
+                WIDGET,
             );
             let clip = Rect::from_min_max(Pos2::new(ts, video.min.y), Pos2::new(te, video.max.y));
-            p.rect_filled(clip, CornerRadius::same(8), Color32::from_rgb(0x1E, 0x3F, 0x99));
+            p.rect_filled(clip, CornerRadius::same(8), CHOSEN);
             p.rect_stroke(
                 clip,
                 CornerRadius::same(8),
-                Stroke::new(1.5_f32, ACCENT_2),
+                Stroke::new(1.0_f32, MUTED),
                 StrokeKind::Inside,
             );
             p.text(
@@ -892,7 +911,7 @@ impl Editor {
                 );
                 if b > a {
                     let gone = Rect::from_min_max(Pos2::new(to_x(a), video.min.y), Pos2::new(to_x(b), video.max.y));
-                    p.rect_filled(gone, CornerRadius::ZERO, BG.gamma_multiply(0.8));
+                    p.rect_filled(gone, CornerRadius::ZERO, INK.gamma_multiply(0.8));
                 }
             }
             for c in &self.project.clicks {
@@ -908,7 +927,7 @@ impl Editor {
             }
 
             // zoom track
-            p.rect_filled(zoom, CornerRadius::same(8), Color32::from_rgb(0x20, 0x22, 0x28));
+            p.rect_filled(zoom, CornerRadius::same(8), WIDGET);
             if self.project.zooms.is_empty() {
                 p.text(
                     zoom.center(),
@@ -943,8 +962,8 @@ impl Editor {
                         r.left_center() + vec2(8.0, 0.0),
                         Align2::LEFT_CENTER,
                         label,
-                        FontId::proportional(12.0),
-                        Color32::WHITE,
+                        semibold_font(12.0),
+                        if z.enabled { INK } else { TEXT },
                     );
                 }
             }
@@ -953,9 +972,9 @@ impl Editor {
             let px = to_x(self.t);
             p.line_segment(
                 [Pos2::new(px, area.min.y), Pos2::new(px, area.max.y)],
-                Stroke::new(2.0_f32, Color32::WHITE),
+                Stroke::new(2.0_f32, REC),
             );
-            p.circle_filled(Pos2::new(px, area.min.y + 4.0), 5.0, Color32::WHITE);
+            p.circle_filled(Pos2::new(px, area.min.y + 5.0), 5.0, REC);
 
             // interaction
             let pointer = resp.interact_pointer_pos();
@@ -1187,10 +1206,7 @@ impl Editor {
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new("Export").color(Color32::WHITE)).fill(ACCENT))
-                            .clicked()
-                        {
+                        if ui.add(primary("Export")).clicked() {
                             start = Some(opts.clone());
                         }
                         if ui.button("Cancel").clicked() {
@@ -1286,7 +1302,7 @@ fn volume(ui: &mut egui::Ui, gain: &mut f32, muted: &mut bool) -> bool {
 
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(title).strong().size(14.0));
+    ui.label(semibold(title, 14.0));
 }
 
 fn preset_row(ui: &mut egui::Ui, id: &str, v: &mut MotionPreset) {

@@ -27,7 +27,10 @@ pub fn labeled_slider(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::o
     let decimals = if span <= 5.0 { 2 } else { 0 };
     let row = egui::Layout::left_to_right(egui::Align::Center);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW_H), row, |ui| {
-        ui.add_sized(vec2(66.0, 18.0), egui::Label::new(RichText::new(label).color(MUTED)));
+        ui.allocate_ui_with_layout(vec2(72.0, ROW_H), row, |ui| {
+            ui.set_min_width(72.0);
+            ui.label(RichText::new(label).color(MUTED));
+        });
         ui.add(egui::Slider::new(v, range.clone()).show_value(false));
         let value = egui::DragValue::new(v)
             .range(range)

@@ -37,6 +37,7 @@ Last updated: 2026-12-29.
 - Sound in the preview (`openloom_capture::playback`), volume and mute per track.
 - Icon drawn from `assets/icon.svg`; `assets/icon-small.svg` is the cut for 40 px and below.
 - Icon, Windows resources, Velopack installer, CI and release workflows.
+- Look: `app/src/glass.wgsl` draws the woven backdrop and the glass panels; colours are in `app/src/theme.rs` (ink, bone, coral, amber). No purple.
 - MCP server: `--mcp` runs `app/src/mcp.rs` (protocol) with the tools in `app/src/assist.rs`.
 - `Project::cuts` are skipped by the export and the preview; `Project::music` runs on the finished video's clock and ducks under speech (`Soundtrack` in `crates/media/src/mix.rs`).
 - Releases: a tag makes a draft with installer, portable zip and licence notices; see `CONTRIBUTING.md`.
@@ -46,8 +47,7 @@ Last updated: 2026-12-29.
 1. **Teleprompter:** a floating window hidden from capture, with script, scroll speed, font size, mirroring and hotkeys.
 2. **Recording extras:** drawing on screen while recording, restarting a take, a tray icon, real global hotkeys.
 3. **Live camera background:** show the chosen background in the bubble while recording, not only in the editor.
-4. **Creative UI redesign** built around the identity (violet `#7B6BFF`, teal `#54F0D6`, coral `#FF4D5E`).
-5. **Studio editor:** timeline cuts, speed, layouts that change over time, text, blur, captions (Whisper), undo.
-6. **Library, sharing and polish**, then the next release tag.
+4. **Studio editor:** timeline cuts, speed, layouts that change over time, text, blur, captions (Whisper), undo.
+5. **Library, sharing and polish**, then the next release tag.
 
 The roadmap is in `docs/ROADMAP.md`.

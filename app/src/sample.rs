@@ -52,7 +52,7 @@ fn draw_page(page: usize) -> Vec<u8> {
         let x = 280.0 + i as f32 * 430.0;
         rect(&mut p, x, 90.0, 400.0, 170.0, 0xFFFFFF);
         rect(&mut p, x + 24.0, 114.0, 160.0, 18.0, 0xCCCCCC);
-        let accent = [0x2C67FF, 0x9E62FF, 0x17EAD9][i];
+        let accent = [0x2C67FF, 0xF2473F, 0x17B8A6][i];
         rect(&mut p, x + 24.0, 150.0, 90.0 + (page * 30 % 200) as f32, 40.0, accent);
     }
     // chart
