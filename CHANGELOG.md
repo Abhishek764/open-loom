@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, minor versions may change
 how projects are saved.
 
-## Unreleased
+## 0.3.0
 
 ### Added
 
@@ -16,6 +16,11 @@ how projects are saved.
 - New look: glass panels over a woven backdrop, with coral for recording and amber for zooms.
 - A new icon.
 - The Ocean, Dusk and Mint backgrounds have new colours, and Clay replaces Violet. Older recordings that use them change too.
+
+### Known limits
+
+- The live bubble shows your real room. The new background appears in the editor and the export.
+- The installer is not code signed, so Windows SmartScreen shows a warning.
 
 ## 0.2.0
 
