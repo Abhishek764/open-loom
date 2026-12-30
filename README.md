@@ -9,7 +9,7 @@ then polish the video with automatic zoom, smooth cursor motion and new backgrou
 <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-![The editor with a person cut out in front of the recording](docs/images/camera.png)
+![A plain screen recording, then the same recording with automatic zoom, click effects and a background](docs/images/demo.gif)
 
 ## What it does
 
@@ -21,6 +21,8 @@ then polish the video with automatic zoom, smooth cursor motion and new backgrou
 - An AI assistant can cut idle time, add zooms and music, and export the video.
 - **Exports** MP4 up to 4K and 120 fps, or GIF.
 - **Stays private:** no account, no watermark, no telemetry. The app makes no network connections, and finding the person in your camera picture happens on your PC.
+
+![The editor with a person cut out in front of the recording](docs/images/camera.png)
 
 ![The start screen](docs/images/home.png)
 
