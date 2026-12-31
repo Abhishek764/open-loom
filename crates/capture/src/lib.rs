@@ -32,16 +32,8 @@ pub mod playback;
 pub enum Source {
     /// The main display.
     Primary,
-    /// Monitor by index in [`monitors`] order (0 = first).
-    Monitor(usize),
     /// Top-level window by its HWND.
     Window(isize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    Hevc,
 }
 
 #[derive(Clone, Debug)]
@@ -49,9 +41,6 @@ pub struct RecordOptions {
     pub source: Source,
     /// Highest frame rate to record. Frames only arrive when the screen changes.
     pub fps: u32,
-    /// Bits per second; `None` picks one from the size and frame rate.
-    pub bitrate: Option<u32>,
-    pub codec: Codec,
     /// Folder that receives `screen-NNN.mp4` files.
     pub folder: PathBuf,
     /// Bake the system cursor into the video. Off by default: the editor draws its own.
@@ -63,42 +52,15 @@ impl RecordOptions {
         RecordOptions {
             source,
             fps: 60,
-            bitrate: None,
-            codec: Codec::H264,
             folder: folder.into(),
             include_cursor: false,
         }
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct MonitorInfo {
-    pub index: usize,
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub refresh_rate: u32,
-}
-
-/// Monitors in the order [`Source::Monitor`] uses.
-pub fn monitors() -> Vec<MonitorInfo> {
-    Monitor::enumerate()
-        .unwrap_or_default()
-        .into_iter()
-        .enumerate()
-        .map(|(index, m)| MonitorInfo {
-            index,
-            name: m.name().unwrap_or_else(|_| format!("Display {}", index + 1)),
-            width: m.width().unwrap_or(0),
-            height: m.height().unwrap_or(0),
-            refresh_rate: m.refresh_rate().unwrap_or(60),
-        })
-        .collect()
-}
-
 #[derive(Debug)]
 pub enum CaptureError {
-    NoSuchMonitor(usize),
+    NoMonitor,
     BadWindow,
     Start(String),
     Encoder(String),
@@ -108,7 +70,7 @@ pub enum CaptureError {
 impl std::fmt::Display for CaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CaptureError::NoSuchMonitor(i) => write!(f, "display {} is not connected", i + 1),
+            CaptureError::NoMonitor => write!(f, "no display is connected"),
             CaptureError::BadWindow => write!(f, "that window can no longer be recorded"),
             CaptureError::Start(e) => write!(f, "could not start screen capture: {e}"),
             CaptureError::Encoder(e) => write!(f, "video encoder failed: {e}"),
@@ -224,7 +186,7 @@ struct Handler {
     done: Vec<Segment>,
 }
 
-fn default_bitrate(w: u32, h: u32, fps: u32) -> u32 {
+fn suitable_bitrate(w: u32, h: u32, fps: u32) -> u32 {
     // About 0.1 bit per pixel per frame, clamped to a sane range for screen content.
     let bits = w as f64 * h as f64 * fps.max(1) as f64 * 0.1;
     bits.clamp(4_000_000.0, 80_000_000.0) as u32
@@ -237,17 +199,10 @@ fn segment_path(folder: &Path, index: usize) -> PathBuf {
 impl Handler {
     fn open_segment(&mut self) -> Result<(), CaptureError> {
         let path = segment_path(&self.opts.folder, self.done.len());
-        let codec = match self.opts.codec {
-            Codec::H264 => VideoSettingsSubType::H264,
-            Codec::Hevc => VideoSettingsSubType::HEVC,
-        };
-        let bitrate = self
-            .opts
-            .bitrate
-            .unwrap_or_else(|| default_bitrate(self.width, self.height, self.opts.fps));
+        let bitrate = suitable_bitrate(self.width, self.height, self.opts.fps);
         let enc = VideoEncoder::new(
             VideoSettingsBuilder::new(self.width, self.height)
-                .sub_type(codec)
+                .sub_type(VideoSettingsSubType::H264)
                 .frame_rate(self.opts.fps)
                 .bitrate(bitrate),
             AudioSettingsBuilder::default().disabled(true),
@@ -408,12 +363,7 @@ impl ScreenRecording {
         }
         let (control, width, height) = match opts.source {
             Source::Primary => {
-                let m = Monitor::primary().map_err(|_| CaptureError::NoSuchMonitor(0))?;
-                let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
-                go!(m, w, h)
-            }
-            Source::Monitor(i) => {
-                let m = Monitor::from_index(i + 1).map_err(|_| CaptureError::NoSuchMonitor(i))?;
+                let m = Monitor::primary().map_err(|_| CaptureError::NoMonitor)?;
                 let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
                 go!(m, w, h)
             }

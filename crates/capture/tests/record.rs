@@ -1,8 +1,9 @@
 //! These tests record the real desktop, so they need an interactive Windows session.
 //! Run with `cargo test -p openloom-capture -- --ignored --test-threads=1`.
 
-use openloom_capture::{monitors, RecordOptions, ScreenRecording, Source};
+use openloom_capture::{RecordOptions, ScreenRecording, Source};
 use std::time::{Duration, Instant};
+use windows_capture::monitor::Monitor;
 
 /// Moves the mouse in a circle so the screen keeps changing while the cursor is captured.
 fn wiggle_mouse_for(d: Duration) {
@@ -28,7 +29,7 @@ fn probe(path: &std::path::Path) -> (u32, u32, u32) {
 }
 
 fn options(dir: &std::path::Path) -> RecordOptions {
-    let mut o = RecordOptions::new(Source::Monitor(0), dir);
+    let mut o = RecordOptions::new(Source::Primary, dir);
     o.include_cursor = true;
     o
 }
@@ -41,8 +42,9 @@ fn records_the_primary_monitor_to_a_playable_mp4() {
     wiggle_mouse_for(Duration::from_secs(2));
     let result = rec.stop().unwrap();
 
-    let m = &monitors()[0];
-    assert_eq!((result.width, result.height), (m.width & !1, m.height & !1));
+    let m = Monitor::primary().unwrap();
+    let (width, height) = (m.width().unwrap(), m.height().unwrap());
+    assert_eq!((result.width, result.height), (width & !1, height & !1));
     assert_eq!(result.segments.len(), 1);
     let (w, h, samples) = probe(&result.segments[0].path);
     assert_eq!((w, h), (result.width, result.height));

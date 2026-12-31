@@ -176,9 +176,7 @@ fn open(name: Option<&str>) -> Result<Project, String> {
         Some(name) => format!("No recording named {name:?}. {}", others(&all, None)),
         None => format!("No recordings yet in {}", projects_root().display()),
     })?;
-    let mut p = Project::load(&folder).map_err(|e| format!("Could not open {}: {e}", folder.display()))?;
-    p.folder = Some(folder);
-    Ok(p)
+    Project::load(&folder).map_err(|e| format!("Could not open {}: {e}", folder.display()))
 }
 
 type Listed = (String, PathBuf, std::time::SystemTime);
@@ -441,17 +439,13 @@ fn options(p: &Project, ask: &Export, folder: &std::path::Path) -> Result<Option
     if !(1..=120).contains(&fps) {
         return Err("fps must be 1 to 120".into());
     }
-    let (format, ending) = if ask.gif {
-        (Format::Gif, "gif")
-    } else {
-        (Format::Mp4, "mp4")
-    };
+    let format = if ask.gif { Format::Gif } else { Format::Mp4 };
     Ok(Options {
         format,
         resolution,
         fps,
         quality: Quality::Medium,
-        path: folder.join(format!("{}.{ending}", name_of(p))),
+        path: folder.join(export::file_name(&name_of(p), format)),
     })
 }
 

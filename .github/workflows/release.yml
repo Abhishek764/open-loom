@@ -15,15 +15,17 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Read version
         id: v
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $tag = $env:TAG.TrimStart("v")
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if (-not $tag.StartsWith($cargo)) { throw "Tag $tag does not match Cargo version $cargo" }
           "version=$tag" >> $env:GITHUB_OUTPUT
@@ -35,7 +37,7 @@ jobs:
       - name: Build
         run: cargo build --release -p open-loom
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-about@0.9.3
 
@@ -53,12 +55,12 @@ jobs:
       - name: Check the app
         run: ./dist/open-loom.exe --selftest-export
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "8.0.x"
 
       - name: Install Velopack CLI
-        run: dotnet tool install -g vpk
+        run: dotnet tool install -g vpk --version 1.2.161
 
       - name: Fetch previous release (for delta updates)
         continue-on-error: true

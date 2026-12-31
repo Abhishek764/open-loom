@@ -160,7 +160,7 @@ pub enum CameraBackground {
     Remove,
     Gradient(usize),
     Solid(usize),
-    /// Picture file, inside the project folder or as a full path.
+    /// Picture file inside the project folder. A full path only while the project has no folder.
     Image(String),
 }
 
@@ -422,9 +422,27 @@ impl Project {
         std::fs::write(folder.join("frames.bin"), bin)
     }
 
+    /// Every file the project names. Loaded projects only name files in their own folder.
+    fn files(&self) -> impl Iterator<Item = &str> {
+        let backdrop = match &self.settings.camera.background {
+            CameraBackground::Image(file) => Some(file),
+            _ => None,
+        };
+        let clips = self.screen.iter().chain(&self.camera).map(|c| &c.file);
+        let sound = self.audio.iter().map(|a| &a.file);
+        let music = self.music.iter().map(|m| &m.file);
+        clips.chain(sound).chain(music).chain(backdrop).map(String::as_str)
+    }
+
+    /// Fails when the project names a file outside `folder`: projects can come from other people,
+    /// and exporting writes to the music file.
     pub fn load(folder: &Path) -> std::io::Result<Project> {
         let json = std::fs::read(folder.join("project.json"))?;
         let mut p: Project = serde_json::from_slice(&json).map_err(std::io::Error::other)?;
+        if let Some(file) = p.files().find(|f| !is_plain_file_name(f)) {
+            let why = format!("the recording uses a file outside its folder: {file:?}");
+            return Err(std::io::Error::other(why));
+        }
         p.folder = Some(folder.to_path_buf());
         let bin_path = folder.join("frames.bin");
         if !bin_path.exists() {
@@ -447,9 +465,12 @@ impl Project {
             p.images.push(bytes.to_vec());
             off += len;
         }
-        p.folder = Some(folder.to_path_buf());
         Ok(p)
     }
+}
+
+fn is_plain_file_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':'])
 }
 
 /// Where recordings are kept.

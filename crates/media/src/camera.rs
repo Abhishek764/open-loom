@@ -153,7 +153,7 @@ impl CameraReader {
                 return Err(MediaError("the camera stopped".into()));
             }
             if let Some(s) = sample {
-                return copy_frame(&s, ts, (0, 0, self.width, self.height, self.width));
+                return copy_frame(&s, ts, self.size());
             }
         }
     }

@@ -76,3 +76,40 @@ fn two_recordings_with_the_same_name_get_their_own_folders() {
     assert_eq!(second, projects.join("Recording 1 (2)"));
     assert!(first.is_dir() && second.is_dir());
 }
+
+#[test]
+fn a_recording_cannot_point_at_files_outside_its_folder() {
+    use openloom_core::project::{Music, VideoClip};
+    let outside = [
+        "../song.wav",
+        "C:\\Users\\me\\notes.txt",
+        "C:notes.txt",
+        "\\\\server\\share\\song.wav",
+        "/etc/passwd",
+        "sub/song.wav",
+        "..",
+        "",
+    ];
+    for file in outside {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project::empty("Shared", 640, 360);
+        p.music = Some(Music {
+            file: file.into(),
+            mood: "calm".into(),
+            seed: 1,
+            gain: 1.0,
+            muted: false,
+        });
+        p.save(dir.path()).unwrap();
+        assert!(Project::load(dir.path()).is_err(), "music {file:?}");
+
+        p.music = None;
+        p.camera = Some(VideoClip {
+            file: file.into(),
+            start_ms: 0.0,
+            end_ms: 1.0,
+        });
+        p.save(dir.path()).unwrap();
+        assert!(Project::load(dir.path()).is_err(), "camera {file:?}");
+    }
+}

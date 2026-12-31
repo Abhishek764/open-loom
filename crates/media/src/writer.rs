@@ -20,8 +20,6 @@ pub struct WriterOptions {
     pub fps: u32,
     /// Bits per second; `None` picks one from size and frame rate.
     pub bitrate: Option<u32>,
-    /// HEVC instead of H.264: smaller files, less widely playable.
-    pub hevc: bool,
     /// Add an AAC sound track (48 kHz stereo) fed by [`VideoWriter::push_audio`].
     pub audio: bool,
 }
@@ -33,7 +31,6 @@ impl WriterOptions {
             height,
             fps,
             bitrate: None,
-            hevc: false,
             audio: false,
         }
     }
@@ -112,18 +109,9 @@ impl VideoWriter {
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)?;
 
-            let out = video_type(
-                o,
-                if o.hevc {
-                    &MFVideoFormat_HEVC
-                } else {
-                    &MFVideoFormat_H264
-                },
-            )?;
+            let out = video_type(o, &MFVideoFormat_H264)?;
             out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-            if !o.hevc {
-                out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
-            }
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
             let video = sink.AddStream(&out)?;
             let input = video_type(o, &MFVideoFormat_RGB32)?;
             // A positive stride means the top row comes first.

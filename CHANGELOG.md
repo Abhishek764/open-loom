@@ -3,6 +3,14 @@
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, minor versions may change
 how projects are saved.
 
+## Unreleased
+
+### Security
+
+- Open Loom now refuses to open a recording that names files outside its own folder. Such a recording, made by
+  someone else, could overwrite another file when it was exported, or make Windows connect to another computer.
+- The name of an exported video can no longer lead to another folder. Characters that Windows does not allow become `-`.
+
 ## 0.3.0
 
 ### Added

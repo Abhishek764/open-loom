@@ -14,7 +14,7 @@ Windows comes first. The OS layer sits behind traits so a macOS port can follow.
 UI (egui)  ── recorder bar · camera bubble · teleprompter · draw overlay · editor
    │
 Recording engine
-   screen  (Windows.Graphics.Capture → hardware H.264/HEVC) ─┐
+   screen  (Windows.Graphics.Capture → hardware H.264) ──────┐
    camera  (Media Foundation)                                ├─► one file per track
    mic + system audio (WASAPI)                               │   + events.jsonl
    mouse/keyboard (low-level hooks)                          ┘   on one clock
