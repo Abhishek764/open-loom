@@ -58,6 +58,21 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
 }
 
+/// A file name for the finished video. The name can come from someone else's project, so it must
+/// not lead to another folder.
+pub fn file_name(name: &str, format: Format) -> String {
+    let clean = name.replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "-");
+    let name = match clean.trim() {
+        "" => "video",
+        name => name,
+    };
+    let ending = match format {
+        Format::Mp4 => "mp4",
+        Format::Gif => "gif",
+    };
+    format!("{name}.{ending}")
+}
+
 pub fn output_size(p: &Project, o: &Options) -> (u32, u32) {
     let h = RESOLUTIONS[o.resolution.min(RESOLUTIONS.len() - 1)]
         .1
@@ -414,6 +429,16 @@ mod tests {
 
     fn is(got: [u8; 3], want: [u8; 4]) -> bool {
         got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 25)
+    }
+
+    #[test]
+    fn a_video_name_cannot_lead_to_another_folder() {
+        let name = |n| file_name(n, Format::Mp4);
+        assert_eq!(name(" Weekly update "), "Weekly update.mp4");
+        assert_eq!(name(r"..\..\Startup\run"), "..-..-Startup-run.mp4");
+        assert_eq!(name(r"C:\notes"), "C--notes.mp4");
+        assert_eq!(name("Demo: part 1/2"), "Demo- part 1-2.mp4");
+        assert_eq!(file_name("  ", Format::Gif), "video.gif");
     }
 
     #[test]

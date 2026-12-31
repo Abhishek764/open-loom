@@ -1190,15 +1190,7 @@ impl Editor {
                         resolution: d.resolution,
                         fps: d.fps,
                         quality: d.quality,
-                        path: d.folder.join(format!(
-                            "{}.{}",
-                            if d.name.trim().is_empty() {
-                                "video"
-                            } else {
-                                d.name.trim()
-                            },
-                            if d.format == Format::Mp4 { "mp4" } else { "gif" }
-                        )),
+                        path: d.folder.join(export::file_name(&d.name, d.format)),
                     };
                     let (w, h) = export::output_size(&self.project, &opts);
                     ui.label(

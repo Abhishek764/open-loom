@@ -279,48 +279,111 @@ fn with_pixels(
     }
 }
 
-/// Copy an RGB32 sample into an RGBA frame. `area`: left, top, width, height of the visible
-/// picture and the full width of the buffer.
-pub(crate) fn copy_frame(sample: &IMFSample, ts: i64, area: (u32, u32, u32, u32, u32)) -> Result<VideoFrame> {
-    let (left, top, width, height, coded_width) = area;
-    let (w, h) = (width as usize, height as usize);
-    let (left, top) = (left as isize, top as isize);
-    let mut rgba = vec![0u8; w * h * 4];
-    unsafe {
-        let duration = sample.GetSampleDuration().unwrap_or(0);
-        let buf = sample.ConvertToContiguousBuffer()?;
-        let mut copy_rows = |base: *const u8, pitch: isize| {
-            for y in 0..h {
-                let start = (top + y as isize) * pitch + left * 4;
-                let src = std::slice::from_raw_parts(base.offset(start), w * 4);
-                let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
-                for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                    *d = [s[2], s[1], s[0], 255];
-                }
+/// Copy an RGB32 sample of `width` x `height` into an RGBA frame.
+pub(crate) fn copy_frame(sample: &IMFSample, ts: i64, (width, height): (u32, u32)) -> Result<VideoFrame> {
+    let row = width as usize * 4;
+    let size = row * height as usize;
+    let too_small = || MediaError("the camera picture is smaller than expected".into());
+    let mut rgba = vec![0u8; size];
+    let mut copy_rows = |base: *const u8, pitch: isize| {
+        for (y, dst) in rgba.chunks_exact_mut(row.max(1)).enumerate() {
+            // SAFETY: callers check that the locked buffer holds `height` rows of `row` bytes.
+            let src = unsafe { std::slice::from_raw_parts(base.offset(y as isize * pitch), row) };
+            for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+                *d = [s[2], s[1], s[0], 255];
             }
-        };
+        }
+    };
+    let duration = unsafe {
+        let buf = sample.ConvertToContiguousBuffer()?;
         if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer>(&buf) {
+            // The camera can change its picture size while running.
+            if (b2.GetContiguousLength()? as usize) < size {
+                return Err(too_small());
+            }
             let mut scan0: *mut u8 = std::ptr::null_mut();
             let mut pitch = 0i32;
             b2.Lock2D(&mut scan0, &mut pitch)?;
-            copy_rows(scan0, pitch as isize);
+            let fits = pitch.unsigned_abs() as usize >= row;
+            if fits {
+                copy_rows(scan0, pitch as isize);
+            }
             b2.Unlock2D()?;
+            if !fits {
+                return Err(too_small());
+            }
         } else {
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut len))?;
-            let pitch = coded_width as usize * 4;
-            if (len as usize) >= (top as usize + h) * pitch {
-                copy_rows(ptr, pitch as isize);
+            let fits = len as usize >= size;
+            if fits {
+                copy_rows(ptr, row as isize);
             }
             buf.Unlock()?;
+            if !fits {
+                return Err(too_small());
+            }
         }
-        Ok(VideoFrame {
-            t_ms: ts as f64 / 10_000.0,
-            duration_ms: duration as f64 / 10_000.0,
-            width,
-            height,
-            rgba,
-        })
+        sample.GetSampleDuration().unwrap_or(0)
+    };
+    Ok(VideoFrame {
+        t_ms: ts as f64 / 10_000.0,
+        duration_ms: duration as f64 / 10_000.0,
+        width,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Direct3D's number for 32-bit RGB.
+    const X8R8G8B8: u32 = 22;
+
+    fn sample(buffer: &IMFMediaBuffer) -> IMFSample {
+        unsafe {
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(buffer).unwrap();
+            sample
+        }
+    }
+
+    /// A camera picture in one block of memory, where each byte is its own position.
+    fn plain(bytes: u32) -> IMFSample {
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes).unwrap();
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None).unwrap();
+            for i in 0..bytes as usize {
+                ptr.add(i).write(i as u8);
+            }
+            buffer.Unlock().unwrap();
+            buffer.SetCurrentLength(bytes).unwrap();
+            sample(&buffer)
+        }
+    }
+
+    fn rows(width: u32, height: u32) -> IMFSample {
+        sample(&unsafe { MFCreate2DMediaBuffer(width, height, X8R8G8B8, false) }.unwrap())
+    }
+
+    #[test]
+    fn a_camera_picture_becomes_rgba() {
+        startup();
+        let f = copy_frame(&plain(16), 20_000, (2, 2)).unwrap();
+        assert_eq!((f.width, f.height, f.t_ms), (2, 2, 2.0));
+        assert_eq!(f.rgba, [2, 1, 0, 255, 6, 5, 4, 255, 10, 9, 8, 255, 14, 13, 12, 255]);
+        assert_eq!(copy_frame(&rows(64, 48), 0, (64, 48)).unwrap().rgba.len(), 64 * 48 * 4);
+    }
+
+    #[test]
+    fn a_camera_picture_smaller_than_expected_is_an_error() {
+        startup();
+        assert!(copy_frame(&plain(16), 0, (2, 3)).is_err());
+        assert!(copy_frame(&rows(64, 48), 0, (64, 96)).is_err(), "too few rows");
+        assert!(copy_frame(&rows(64, 48), 0, (128, 24)).is_err(), "rows too short");
     }
 }
